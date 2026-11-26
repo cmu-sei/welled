@@ -428,9 +428,12 @@ int send_cloned_frame_msg(struct ether_addr *dst, char *frame, int frame_len,
 	*/
 
 	bytes = nl_send_auto(sock, msg);
+	mac_address_to_string(addr, dst);
 	if (bytes < 0) {
-		mac_address_to_string(addr, dst);
-		print_debug(LOG_INFO, "sent %5d bytes to radio with perm_addr %s", bytes, addr);
+		print_debug(LOG_ERR, "failed to send frame to radio with perm_addr %s: %d", addr, bytes);
+		retval = -1;
+	} else {
+		print_debug(LOG_DEBUG, "sent %5d bytes to radio with perm_addr %s", bytes, addr);
 		retval = 0;
 	}
 
@@ -1746,7 +1749,7 @@ int is_multicast_ether_addr(const u8 *addr)
 // returns should_ack
 int process_fc_field(int frame_control, char *rx_or_tx, unsigned long long cookie)
 {
-	int should_ack;
+	int should_ack = 1;
 	if (verbose) {
 		printf("checking flags ------   %d   0x%02x       ------------\n", frame_control, frame_control);
 	}
@@ -2166,7 +2169,8 @@ void recv_from_wmasterd(void)
 		}
 	}
 	struct ieee80211_hdr *hdr11 = (struct ieee80211_hdr *)frame;
-	should_ack = process_fc_field(hdr11->frame_control, "rx", cookie);
+	/* frame type can veto an ack (e.g. an ACK is never acked), not grant one */
+	should_ack = should_ack && process_fc_field(hdr11->frame_control, "rx", cookie);
 
 	if (frame_len >= 16) {
 		/* copy dst address from frame */
@@ -2229,7 +2233,7 @@ void recv_from_wmasterd(void)
 	retval = send_cloned_frame_msg((struct ether_addr *)node->perm_addr, frame,
 			frame_len, rate_idx, signal, freq);
 
-	if (should_ack && (retval > 0)) {
+	if (should_ack && (retval == 0)) {
 		print_debug(LOG_INFO, "attempting to ack the frame with perm addr");
 		generate_ack_frame(freq, nl_tx_src, (struct ether_addr *)node->perm_addr, node->radio_id);
 	}
