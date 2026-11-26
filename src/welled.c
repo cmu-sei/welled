@@ -524,8 +524,9 @@ int send_tx_info_frame_nl(struct ether_addr *src,
 	 */
 	nla_put(msg, HWSIM_ATTR_ADDR_TRANSMITTER, ETH_ALEN, src);
 	nla_put_u32(msg, HWSIM_ATTR_FLAGS, flags);
+	/* mac80211_hwsim always reads IEEE80211_TX_MAX_RATES (4) entries */
 	nla_put(msg, HWSIM_ATTR_TX_INFO,
-			1 * sizeof(struct hwsim_tx_rate),
+			IEEE80211_TX_MAX_RATES * sizeof(struct hwsim_tx_rate),
 			tx_attempts);
 	nla_put_u32(msg, HWSIM_ATTR_TX_INFO_FLAGS, tx_info_flags);
 	nla_put_u32(msg, HWSIM_ATTR_SIGNAL, signal);
@@ -1170,6 +1171,11 @@ printf("setting rates invalid\n");
 */
 	/* We prepare the tx_attempts struct */
 	set_all_rates_invalid(tx_attempts);
+	/* report the first rate the stack asked for as used once */
+	if (tx_rates && tx_rates[0].idx >= 0) {
+		tx_attempts[0].idx = tx_rates[0].idx;
+		tx_attempts[0].count = 1;
+	}
 
 /*
 	if (verbose) {
