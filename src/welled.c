@@ -1340,33 +1340,36 @@ tx_attempts[4].count   0
 	int ack_size = 10;
 
 	if (frame_len <= ack_size) {
-		print_debug(LOG_INFO, "we recevied an ack from hwsim");
-		_exit(EXIT_FAILURE);
+		/* ACK/CTS (10 bytes) - e.g. injected from a monitor interface */
+		print_debug(LOG_INFO, "short control frame (%d bytes) from hwsim", frame_len);
 	}
 
 	/* TODO: retrieve all other attributes not retrieved above */
 
 	/* copy source address from frame */
 	/* if we rebuild the nl msg, this can change */
-	memcpy(&framesrc, frame + 10, ETH_ALEN);
+	/* ACK and CTS have no addr2: only frames >= 16 bytes carry a source */
+	if (frame_len >= 16) {
+		memcpy(&framesrc, frame + 10, ETH_ALEN);
 
-	if (verbose) {
-		mac_address_to_string(addr, &framesrc);
-		printf("- frame src: %s\n", addr);
-		mac_address_to_string(addr, src);
-		printf("- radio src: %s\n", addr);
-	}
+		if (verbose) {
+			mac_address_to_string(addr, &framesrc);
+			printf("- frame src: %s\n", addr);
+			mac_address_to_string(addr, src);
+			printf("- radio src: %s\n", addr);
+		}
 
-	/* compare tx src to frame src, update TX src ATTR in msg if needed */
-	/* if we rebuild the nl msg, this can change */
-	// TODO for speed just copy and dont compare
-	if (memcmp(&framesrc, src, ETH_ALEN) != 0) {
-		print_debug(LOG_INFO, "updating the TX src ATTR to match frame src addr");
-		/* copy dest address from frame to nlh */
-		/* this should be the attr addr transmitter */
-		/* in this way, netlink hdr will show user address
-		 * uniquely across vms */
-		memcpy((char *)nlh + 24, &framesrc, ETH_ALEN);
+		/* compare tx src to frame src, update TX src ATTR in msg if needed */
+		/* if we rebuild the nl msg, this can change */
+		// TODO for speed just copy and dont compare
+		if (memcmp(&framesrc, src, ETH_ALEN) != 0) {
+			print_debug(LOG_INFO, "updating the TX src ATTR to match frame src addr");
+			/* copy dest address from frame to nlh */
+			/* this should be the attr addr transmitter */
+			/* in this way, netlink hdr will show user address
+			 * uniquely across vms */
+			memcpy((char *)nlh + 24, &framesrc, ETH_ALEN);
+		}
 	}
 
         struct ieee80211_hdr *hdr11 = (struct ieee80211_hdr *)frame;
