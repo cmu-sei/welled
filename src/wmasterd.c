@@ -1145,11 +1145,12 @@ void *read_console(void *arg)
 {
 	print_debug(LOG_DEBUG, "starting console thread");
 	while (running) {
-		/* read console */
-		char ch;
-		if (scanf("%c", &ch) && (ch == 'p')) {
+		/* read console; stop on EOF (stdin is /dev/null under systemd) */
+		int ch = getchar();
+		if (ch == EOF)
+			break;
+		if (ch == 'p')
 			print_status = 1;
-		}
 	}
 	return ((void *)0);
 }
