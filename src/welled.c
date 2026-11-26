@@ -3008,7 +3008,9 @@ int main(int argc, char *argv[])
 			_exit(EXIT_SUCCESS);
 			break;
 		case 'a':
-			any_mac = 1;
+			/* deprecated: the any-mac delivery path cannot work with stock
+			 * mac80211_hwsim (radios are looked up by perm_addr) */
+			printf("welled: -a is deprecated and ignored\n");
 			break;
 		case 'v':
 			verbose = 1;
