@@ -604,6 +604,9 @@ needs to listen on the guest and it works through NAT. A program reconnects once
 if the connection drops. The same `-t` option must be used on both ends. The stream
 transport is not available in the Windows builds.
 
+Programs that run `gelled-ctrl` for you, such as `sibs`, cannot pass `-t`: set
+`WELLED_TRANSPORT=stream` in their environment instead (`-t` overrides it).
+
 ## Setting the VMs location
 You must also set the location of the virtual machine if you wish to have the
 signal strength adjusted by `wmasterd`. Use `gelled-ctrl` for this purpose. The
