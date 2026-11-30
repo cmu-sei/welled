@@ -60,6 +60,9 @@
 #endif
 
 #include "wmasterd.h"
+#ifndef _WIN32
+#include "framing.h"
+#endif
 #include "vmci_sockets.h"
 
 /** Port used to send frames to wmasterd */
@@ -82,6 +85,8 @@ int verbose;
 /** Whether to break loop after signal */
 int running;
 /** FD for send */
+/** use a stream transport (vsock STREAM or TCP) instead of datagrams */
+int stream;
 int sockfd;
 /** sockaddr_vm for vsock send */
 struct sockaddr_vm servaddr_vm;
@@ -126,6 +131,7 @@ void show_usage(int exval)
 	printf("  -n, --name       name for this this machine\n");
 	printf("  -s, --server	   wmasterd server address\n");
 	printf("  -p, --port	   wmasterd server port\n");
+	printf("  -t, --transport  dgram (default) or stream (vsock STREAM, or TCP with -s)\n");
 
 	printf("\n");
 	printf("Copyright (C) 2015-2024 Carnegie Mellon University\n\n");
@@ -316,6 +322,7 @@ int main(int argc, char *argv[])
 		{"name",	required_argument, 0, 'n'},
 		{"server",      required_argument, 0, 's'},
 		{"port",	required_argument, 0, 'p'},
+		{"transport",	required_argument, 0, 't'},
 		{"radio",       required_argument, 0, 'r'},
 		{"room",	required_argument, 0, 'R'},
 		{"debug",       required_argument, 0, 'D'},
@@ -357,7 +364,7 @@ int main(int argc, char *argv[])
 #endif
 
 options:
-	while ((opt = getopt_long(argc, argv, "hVvs:p:y:x:a:k:d:f:n:P:D:r:R:",
+	while ((opt = getopt_long(argc, argv, "hVvs:p:t:y:x:a:k:d:f:n:P:D:r:R:",
 			long_options, &long_index)) != -1) {
 		switch (opt) {
 		case 'h':
@@ -432,6 +439,20 @@ options:
 			vsock = 0;
 			if (inet_pton(AF_INET, optarg, &wmasterd_address) == 0) {
 				printf("gelled: invalid ip address\n");
+				show_usage(EXIT_FAILURE);
+			}
+			break;
+		case 't':
+			if (strcmp(optarg, "stream") == 0) {
+#ifdef _WIN32
+				printf("gelled-ctrl: the stream transport is not supported on Windows\n");
+				_exit(EXIT_FAILURE);
+#endif
+				stream = 1;
+			} else if (strcmp(optarg, "dgram") == 0) {
+				stream = 0;
+			} else {
+				printf("gelled-ctrl: unknown transport '%s' (use dgram or stream)\n", optarg);
 				show_usage(EXIT_FAILURE);
 			}
 			break;
@@ -568,7 +589,9 @@ options:
 	}
 
 	/* setup socket to send data */
-	if (vsock) {
+	if (stream) {
+		sockfd = socket(af, SOCK_STREAM, 0);
+	} else if (vsock) {
 		sockfd = socket(af, SOCK_DGRAM, 0);
 	} else {
 		sockfd = socket(af, SOCK_DGRAM, IPPROTO_UDP);
@@ -595,6 +618,28 @@ options:
 	memcpy(message, (char *)&hdr, sizeof(struct message_hdr));
 	memcpy(message + sizeof(struct message_hdr), &data, msg_len);
 
+#ifndef _WIN32
+	if (stream) {
+		/* one connection for one message: connect, send a frame, close */
+		unsigned char *out = malloc(FRAME_HDR_LEN + len);
+		size_t n;
+		int ret;
+
+		if (vsock) {
+			ret = connect(sockfd, (struct sockaddr *)&servaddr_vm, sizeof(servaddr_vm));
+		} else {
+			ret = connect(sockfd, (struct sockaddr *)&servaddr_in, sizeof(servaddr_in));
+		}
+		if (ret < 0 || !out) {
+			perror("connect");
+			print_debug(LOG_ERR, "ERROR: could not connect to wmasterd");
+			_exit(EXIT_FAILURE);
+		}
+		n = frame_encode(out, FRAME_HDR_LEN + len, message, len);
+		bytes = (n > 0 && send(sockfd, out, n, MSG_NOSIGNAL) == (ssize_t)n) ? len : -1;
+		free(out);
+	} else
+#endif
 	if (vsock) {
 		bytes = sendto(sockfd, (char *)message, len, 0,
 				(struct sockaddr *)&servaddr_vm,
