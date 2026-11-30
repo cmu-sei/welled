@@ -316,6 +316,24 @@ static void copy_str(char *dest, const char *src, size_t size)
 }
 
 /**
+ *	Copy the part of a text line after "skip" leading bytes and before "trim"
+ *	trailing bytes (the quotes and newline of a .vmx value) into a buffer of
+ *	size bytes, truncating if needed, and always NUL-terminate
+ */
+static void copy_field(char *dest, size_t size, const char *line,
+		size_t line_len, size_t skip, size_t trim)
+{
+	size_t n = 0;
+
+	if (line_len > skip + trim)
+		n = line_len - skip - trim;
+	if (n > size - 1)
+		n = size - 1;
+	memcpy(dest, line + skip, n);
+	dest[n] = '\0';
+}
+
+/**
  *      convert radians to degrees
  *      @param rad - angle in radians
  *      @return degrees
@@ -393,7 +411,6 @@ void update_cache_file_info(struct client *node)
 	char buf[1024];
 	unsigned int address;
 	int ret;
-	int line_num;
 	long pos;
 	int matched;
 	struct in_addr ip;
@@ -414,7 +431,6 @@ void update_cache_file_info(struct client *node)
 
 	fseek(cache_fp, 0, SEEK_SET);
 	pos = 0;
-	line_num = 0;
 	matched = 0;
 
 	while ((fgets(buf, 1024, cache_fp)) != NULL) {
@@ -438,7 +454,6 @@ void update_cache_file_info(struct client *node)
 		if (verbose) {
 			printf("'%s'\n", buf);
 		}
-		line_num++;
 		pos = ftell(cache_fp);
 	}
 	/* end of file reached */
@@ -505,7 +520,6 @@ void update_cache_file_location(struct client *node)
 	char buf[1024];
 	unsigned int address;
 	int ret;
-	int line_num;
 	long pos;
 	int matched;
 	char ip_address[16];
@@ -526,7 +540,6 @@ void update_cache_file_location(struct client *node)
 
 	fseek(cache_fp, 0, SEEK_SET);
 	pos = 0;
-	line_num = 0;
 	matched = 0;
 
 	while ((fgets(buf, 1024, cache_fp)) != NULL) {
@@ -549,7 +562,6 @@ void update_cache_file_location(struct client *node)
 		if (verbose) {
 			printf("'%s'\n", buf);
 		}
-		line_num++;
 		pos = ftell(cache_fp);
 	}
 	/* wmasterd: end of file reached */
@@ -1492,27 +1504,27 @@ int parse_vmx(char *vmx, unsigned int srchost, char *room, char *name, char *uui
 	while (fgets(line, LINE_BUF, fp)) {
 		if (strncmp(line, "vmci0.id = ", 11) == 0) {
 			line_len = strnlen(line, LINE_BUF);
-			strncpy(cid_string, line + 12, line_len - 14);
+			copy_field(cid_string, 16, line, line_len, 12, 2);
 			sscanf(cid_string, "%d", &value);
 			cid = (unsigned int)value;
 		} else if (strncmp(line, "annotation = ", 13) == 0) {
 			line_len = strnlen(line, LINE_BUF);
-			strncpy(annotation, line, line_len);
+			copy_field(annotation, LINE_BUF, line, line_len, 0, 0);
 		} else if (strncmp(line, "displayName = ", 14) == 0) {
 			line_len = strnlen(line, LINE_BUF);
-			strncpy(name, line + 15, line_len - 17);
+			copy_field(name, NAME_LEN, line, line_len, 15, 2);
 		} else if (strncmp(line, "uuid.location = ", 16) == 0) {
 			line_len = strnlen(line, LINE_BUF);
-			strncpy(uuid, line + 17, line_len - 19);
+			copy_field(uuid, UUID_LEN, line, line_len, 17, 2);
 		} else if (strncmp(line, "guestinfo.roomid = ", 19) == 0) {
 			line_len = strnlen(line, LINE_BUF);
-			strncpy(room, line + 20, line_len - 22);
+			copy_field(room, UUID_LEN, line, line_len, 20, 2);
 			room_found = 1;
 		/* isolationTag overrides roomid */
 		} else if (strncmp(line,
 					"guestinfo.isolationTag = ", 25) == 0) {
 			line_len = strnlen(line, LINE_BUF);
-			strncpy(room, line + 26, line_len - 28);
+			copy_field(room, UUID_LEN, line, line_len, 26, 2);
 			room_found = 1;
 		}
 	}
@@ -1604,7 +1616,7 @@ void get_vm_info(unsigned int srchost, char *room, char *name, char *uuid)
 		if (strncmp(line, "   Config File:", 15) != 0)
 			continue;
 		line_len = strnlen(line, 1024);
-		strncpy(vmx, line + 16, line_len - 17);
+		copy_field(vmx, 1024, line, line_len, 16, 1);
 		if (parse_vmx(vmx, srchost, room, name, uuid))
 			room_found = 1;
 #endif
