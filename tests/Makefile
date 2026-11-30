@@ -5,7 +5,7 @@ CFLAGS  ?= -O0 -g -Wall
 DEFS     = -DVERSION_STR='"test"' -DCONFIG_LIBNL30
 NL       = $(shell pkg-config --cflags --libs libnl-3.0 libnl-genl-3.0) -lnl-route-3
 SRC      = ../src
-TESTS    = test_wmasterd test_welled test_gelled
+TESTS    = test_wmasterd test_welled test_gelled test_framing
 
 check: $(TESTS)
 	@fail=0; for t in $(TESTS); do echo "== $$t"; ./$$t || fail=1; done; exit $$fail
@@ -22,6 +22,9 @@ test_welled: test_welled.c $(SRC)/welled.c $(SRC)/nodes.c minitest.h
 test_gelled: test_gelled.c $(SRC)/gelled.c minitest.h
 	$(CC) $(CFLAGS) $(DEFS) -w -Dmain=gelled_main -c -o gelled.o $(SRC)/gelled.c
 	$(CC) $(CFLAGS) $(DEFS) -o $@ $< gelled.o -lpng -lcurl -lm -lpthread
+
+test_framing: test_framing.c $(SRC)/framing.c $(SRC)/framing.h minitest.h
+	$(CC) $(CFLAGS) -Wextra -o $@ test_framing.c $(SRC)/framing.c
 
 clean:
 	rm -f $(TESTS) *.o
