@@ -238,6 +238,45 @@ TEST(test_gelled_gets_nmea_and_no_radio_frames)
 	frame_reader_free(&ro);
 }
 
+TEST(test_gelled_ctrl_moves_a_node_over_the_stream)
+{
+	/* the real gelled-ctrl, told to use the stream transport by the environment
+	 * only (as when sibs runs it); the NMEA sent back must show the new position */
+	const char *ctrl = getenv("GELLED_CTRL_BIN");
+	char cmd[512], got[2048];
+	int g, i, n, moved = 0;
+	struct frame_reader rg;
+	struct message_hdr hdr = {};
+
+	if (!ctrl) {
+		printf("  (skipped: GELLED_CTRL_BIN not set)\n");
+		return;
+	}
+	g = dial();
+	frame_reader_init(&rg);
+	memcpy(hdr.name, "gelled", 6);
+	hdr.src_radio_id = 20;
+	hdr.cmd = WMASTERD_UPDATE;
+	hdr.len = sizeof(hdr);
+	send_frame(g, &hdr, sizeof(hdr), 1000);
+	usleep(200000);
+	snprintf(cmd, sizeof(cmd), "WELLED_TRANSPORT=stream %s -s 127.0.0.1 -p %d -r 20 -y 40.25 -x -79.75 >/dev/null 2>&1", ctrl, port);
+	CHECK(system(cmd) == 0, "gelled-ctrl exits 0");
+	for (i = 0; i < 8 && !moved; i++) {
+		n = recv_frame(g, &rg, got, sizeof(got) - 1);
+		if (n > (int)sizeof(struct message_hdr)) {
+			got[n] = '\0';
+			/* 40.25 deg = 40 deg 15.0000 min N; 79.75 deg = 79 deg 45.0000 min W */
+			if (strstr(got + sizeof(struct message_hdr), "4015.0000,N") &&
+					strstr(got + sizeof(struct message_hdr), "07945.0000,W"))
+				moved = 1;
+		}
+	}
+	CHECK(moved, "NMEA shows the position set by gelled-ctrl");
+	close(g);
+	frame_reader_free(&rg);
+}
+
 int main(int argc, char **argv)
 {
 	if (argc < 2) {
@@ -250,5 +289,6 @@ int main(int argc, char **argv)
 	RUN(test_corrupt_length_drops_only_that_connection);
 	RUN(test_peer_disconnect_is_survived);
 	RUN(test_gelled_gets_nmea_and_no_radio_frames);
+	RUN(test_gelled_ctrl_moves_a_node_over_the_stream);
 	return DONE();
 }

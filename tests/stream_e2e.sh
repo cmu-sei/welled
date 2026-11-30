@@ -1,9 +1,10 @@
 #!/bin/bash
 # Start wmasterd with the stream transport on loopback and run the e2e client.
-# Usage: stream_e2e.sh <wmasterd binary> <test binary>
+# Usage: stream_e2e.sh <wmasterd binary> <test binary> [gelled-ctrl binary]
 set -euo pipefail
 WM=$1
 TEST=$2
+CTRL=${3:-}
 PORT=$((20000 + RANDOM % 20000))
 LOG=$(mktemp)
 trap 'kill "${PID:-}" 2>/dev/null || true; rm -f "$LOG"' EXIT
@@ -14,7 +15,7 @@ for _ in $(seq 50); do
 	(exec 3<>"/dev/tcp/127.0.0.1/$PORT") 2>/dev/null && break
 	sleep 0.1
 done
-if ! "$TEST" "$PORT"; then
+if ! GELLED_CTRL_BIN="$CTRL" "$TEST" "$PORT"; then
 	echo "wmasterd log:"; tail -20 "$LOG"
 	exit 1
 fi
