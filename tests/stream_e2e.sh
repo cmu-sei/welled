@@ -19,4 +19,15 @@ if ! GELLED_CTRL_BIN="$CTRL" "$TEST" "$PORT"; then
 	echo "wmasterd log:"; tail -20 "$LOG"
 	exit 1
 fi
+# a restarted wmasterd must bind the same port at once (SO_REUSEADDR before bind),
+# even with connections from the tests above in TIME_WAIT
+kill "$PID" 2>/dev/null; wait "$PID" 2>/dev/null || true
+"$WM" -i -r -t stream -p "$PORT" < <(exec sleep 5) >"$LOG" 2>&1 &
+PID=$!
+up=0
+for _ in $(seq 30); do
+	(exec 3<>"/dev/tcp/127.0.0.1/$PORT") 2>/dev/null && { up=1; break; }
+	sleep 0.1
+done
+[ "$up" = 1 ] || { echo "wmasterd could not rebind port $PORT after a restart"; tail -5 "$LOG"; exit 1; }
 kill -0 "$PID" 2>/dev/null || { echo "wmasterd died"; tail -20 "$LOG"; exit 1; }
