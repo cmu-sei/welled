@@ -77,15 +77,18 @@ jobs:
         include:
           - image: fedora:latest
             gui: true
+            fortify: 3
+          # RHEL 9's glibc only implements _FORTIFY_SOURCE=2
           - image: rockylinux:9
             gui: false
+            fortify: 2
     steps:
       - name: Install dependencies
         run: |
           dnf install -y gcc make git pkgconf-pkg-config libnl3-devel glib2-devel \
             libpng-devel libcurl-devel
           if [ "${{ matrix.gui }}" = true ]; then
-            dnf install -y gtk3-devel osmgpsmap-devel gpsd-devel
+            dnf install -y gtk3-devel osm-gps-map-devel gpsd-devel
           fi
       - uses: actions/checkout@v4
       - name: Build with the Makefile
@@ -93,10 +96,10 @@ jobs:
       - name: Build gelled-gui
         if: matrix.gui
         run: make -C src gelled-gui
-      - name: Strict build (-Wall -Werror -D_FORTIFY_SOURCE=3)
+      - name: Strict build (-Wall -Werror -D_FORTIFY_SOURCE=${{ matrix.fortify }})
         working-directory: src
         run: |
-          flags=(-O2 -Wall -Werror -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3 '-DVERSION_STR="ci"' -DCONFIG_LIBNL30)
+          flags=(-O2 -Wall -Werror -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=${{ matrix.fortify }} '-DVERSION_STR="ci"' -DCONFIG_LIBNL30)
           read -ra deps <<< "$(pkg-config --cflags libnl-3.0 libnl-genl-3.0 glib-2.0 libcurl libpng)"
           for f in welled nodes wmasterd gelled gelled-ctrl; do
             gcc "${flags[@]}" "${deps[@]}" -c "$f.c" -o "/tmp/$f.o"
