@@ -39,7 +39,7 @@ jobs:
       - name: Strict build (-Wall -Werror -D_FORTIFY_SOURCE=3)
         working-directory: src
         run: |
-          flags=(-O2 -Wall -Werror -D_FORTIFY_SOURCE=3 '-DVERSION_STR="ci"' -DCONFIG_LIBNL30)
+          flags=(-O2 -Wall -Werror -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3 '-DVERSION_STR="ci"' -DCONFIG_LIBNL30)
           read -ra deps <<< "$(pkg-config --cflags libnl-3.0 libnl-genl-3.0 glib-2.0 gtk+-3.0 osmgpsmap-1.0 libcurl libpng)"
           for f in welled nodes wmasterd gelled gelled-ctrl gelled-gui; do
             echo "::group::$f.c"
