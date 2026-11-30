@@ -1,0 +1,3 @@
+# Default reviewers: GitHub requests a review from these owners on every pull
+# request that changes a matching file. The last matching pattern wins.
+* @sei-awelle
