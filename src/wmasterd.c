@@ -34,6 +34,7 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <getopt.h>
+#include <netinet/tcp.h>
 #include "framing.h"
 #include <string.h>
 #include <signal.h>
@@ -1274,6 +1275,19 @@ static void stream_accept(void)
 	tv.tv_sec = 1;
 	tv.tv_usec = 0;
 	setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+	if (!vsock) {
+		/* small frames must not wait for Nagle's algorithm (tens of ms) */
+		int one = 1;
+
+		setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+		/* notice a peer that vanished without closing (power cut, dead path) */
+		setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &one, sizeof(one));
+		one = 10;
+		setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, &one, sizeof(one));
+		setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, &one, sizeof(one));
+		one = 3;
+		setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &one, sizeof(one));
+	}
 	conns[i].fd = fd;
 	frame_reader_init(&conns[i].reader);
 	print_debug(LOG_INFO, "accepted connection fd %d", fd);
@@ -3124,6 +3138,15 @@ int main(int argc, char *argv[])
 		return EXIT_FAILURE;
 	}
 
+#ifndef _WIN32
+	if (stream) {
+		/* before bind(): a restarted wmasterd must not wait out TIME_WAIT */
+		int one = 1;
+
+		setsockopt(myservfd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+	}
+#endif
+
 	/* we can initalize this struct because it never changes */
 	if (vsock) {
 		memset(&myservaddr_vm, 0, sizeof(myservaddr_vm));
@@ -3149,9 +3172,6 @@ int main(int argc, char *argv[])
 
 #ifndef _WIN32
 	if (stream) {
-		int one = 1;
-
-		setsockopt(myservfd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
 		conns_init();
 		if (listen(myservfd, 64) < 0) {
 			sock_error("wmasterd: listen");
