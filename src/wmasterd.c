@@ -2466,9 +2466,16 @@ void *recv_from_hosts(void *arg)
 			print_debug(LOG_DEBUG, "recv %5d bytes from src host: %d",
 				bytes, src_host);
 		}
-		/* parse out room */
-		strncpy(node.room, buf + bytes - UUID_LEN + 1, UUID_LEN);
-		buffer = malloc(bytes - UUID_LEN - 1);
+		/* message = payload + room (UUID_LEN bytes, see send_to_hosts) */
+		if (bytes <= UUID_LEN)
+			continue;
+		bytes -= UUID_LEN;
+		memcpy(node.room, buf + bytes, UUID_LEN);
+		node.room[UUID_LEN - 1] = '\0';
+		buffer = malloc(bytes);
+		if (!buffer)
+			continue;
+		memcpy(buffer, buf, bytes);
 
 		/* lock list and send */
 		pthread_mutex_lock(&list_mutex);
