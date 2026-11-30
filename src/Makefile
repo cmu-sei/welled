@@ -234,19 +234,19 @@ gelled-x86_64-w64-mingw32:
 # default is 64 bit
 wmasterd:
 	mkdir -p $(OUTDIR)
-	$(CC) -o $(OUTDIR)/wmasterd wmasterd.c $(CFLAGS) -lm -lpthread
+	$(CC) -o $(OUTDIR)/wmasterd wmasterd.c framing.c $(CFLAGS) -lm -lpthread
 	mkdir -p ../dist/x86_64-Linux
 	cp $(OUTDIR)/wmasterd ../dist/x86_64-Linux/
 
 # differs because of older libc version
 wmasterd-esx:
 	mkdir -p $(OUTDIR)
-	$(CC) -o $(OUTDIR)/$@ wmasterd.c $(CFLAGS) -D_ESX -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -lm -lpthread
+	$(CC) -o $(OUTDIR)/$@ wmasterd.c framing.c $(CFLAGS) -D_ESX -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -lm -lpthread
 	mkdir -p ../dist/esx
 	cp $(OUTDIR)/$@ ../dist/esx/wmasterd
 
 wmasterd-x86_64-w64-mingw32:
-	$(CC) -o $(OUTDIR)/$@ wmasterd.c windows_error.c -DVERSION_STR=$(VERSION_STR) -g -D_POSIX -static -lpthread -lws2_32
+	$(CC) -o $(OUTDIR)/$@ wmasterd.c framing.c windows_error.c -DVERSION_STR=$(VERSION_STR) -g -D_POSIX -static -lpthread -lws2_32
 	mkdir -p ../dist/x86_64-w64-mingw32/
 	cp $(OUTDIR)/wmasterd-x86_64-w64-mingw32* ../dist/x86_64-w64-mingw32/
 

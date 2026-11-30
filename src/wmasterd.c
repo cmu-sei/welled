@@ -34,6 +34,7 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <getopt.h>
+#include "framing.h"
 #include <string.h>
 #include <signal.h>
 #include <time.h>
@@ -170,6 +171,8 @@ int update_room;
 int send_distance;
 /** Whether to send PASHR statements */
 int send_pashr;
+/** use a stream transport (vsock STREAM or TCP) instead of datagrams */
+int stream;
 /** Whether to use a cache file for locations */
 int cache;
 /** Filename for caching locations */
@@ -212,7 +215,7 @@ void show_usage(int exval)
 
 	printf("wmasterd - wireless master daemon\n\n");
 
- 	printf("Usage: wmasterd [-hVvbrudiP] [-p <port>] [-D <level>] [-c <file>]\n\n");
+ 	printf("Usage: wmasterd [-hVvbrudiP] [-p <port>] [-t <transport>] [-D <level>] [-c <file>]\n\n");
 
 	printf("Options:\n");
 	printf("  -h, --help			print this help and exit\n");
@@ -227,6 +230,7 @@ void show_usage(int exval)
 	printf("  -n, --nogps			disable nmea\n");
  	printf("  -i, --ipv4			use ipv4\n");
 	printf("  -p, --port			listen port\n");
+	printf("  -t, --transport		dgram (default) or stream (vsock STREAM, or TCP with -i)\n");
 	printf("  -P, --pashr			send pashr frames\n\n");
 
 	printf("Copyright (C) 2015-2024 Carnegie Mellon University\n\n");
@@ -1185,6 +1189,208 @@ void *read_console(void *arg)
 	return ((void *)0);
 }
 
+static void process_welled_message(char *buf, int bytes, unsigned int src_addr, int fd);
+
+#ifndef _WIN32
+/* --- Stream transport (-t stream) --- */
+
+/** most simultaneous welled/gelled connections */
+#define MAX_CONNS	256
+
+/** one accepted connection from a welled or gelled */
+struct conn {
+	int fd;				/* -1 when the slot is free */
+	struct frame_reader reader;
+};
+
+static struct conn conns[MAX_CONNS];
+
+static void conns_init(void)
+{
+	int i;
+
+	for (i = 0; i < MAX_CONNS; i++)
+		conns[i].fd = -1;
+}
+
+static struct conn *conn_by_fd(int fd)
+{
+	int i;
+
+	for (i = 0; i < MAX_CONNS; i++) {
+		if (conns[i].fd == fd)
+			return &conns[i];
+	}
+	return NULL;
+}
+
+/**
+ *	close a connection and forget it in every node (the nodes stay until
+ *	the caller or the inactivity timer removes them)
+ */
+static void conn_close(struct conn *c)
+{
+	struct client *n;
+
+	for (n = head; n != NULL; n = n->next) {
+		if (n->welled_fd == c->fd)
+			n->welled_fd = -1;
+		if (n->gelled_fd == c->fd)
+			n->gelled_fd = -1;
+	}
+	print_debug(LOG_INFO, "closed connection fd %d", c->fd);
+	close(c->fd);
+	frame_reader_free(&c->reader);
+	c->fd = -1;
+}
+
+/** accept a new welled/gelled connection */
+static void stream_accept(void)
+{
+	struct sockaddr_storage ss;
+	socklen_t sl = sizeof(ss);
+	struct timeval tv;
+	int fd;
+	int i;
+
+	fd = accept(myservfd, (struct sockaddr *)&ss, &sl);
+	if (fd < 0) {
+		print_debug(LOG_ERR, "accept failed");
+		return;
+	}
+	if (fd >= FD_SETSIZE) {
+		print_debug(LOG_ERR, "too many open files, refusing connection");
+		close(fd);
+		return;
+	}
+	for (i = 0; i < MAX_CONNS && conns[i].fd >= 0; i++)
+		;
+	if (i == MAX_CONNS) {
+		print_debug(LOG_ERR, "too many connections, refusing connection");
+		close(fd);
+		return;
+	}
+	/* a peer that stops reading must not stall every other node for long */
+	tv.tv_sec = 1;
+	tv.tv_usec = 0;
+	setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+	conns[i].fd = fd;
+	frame_reader_init(&conns[i].reader);
+	print_debug(LOG_INFO, "accepted connection fd %d", fd);
+}
+
+/** read from a connection and handle every complete message */
+static void stream_read(struct conn *c)
+{
+	char chunk[BUFF_LEN];
+	char msg[BUFF_LEN];
+	ssize_t n;
+	unsigned int src_addr = 0;
+	struct sockaddr_storage ss;
+	socklen_t sl = sizeof(ss);
+	const unsigned char *payload;
+	int len;
+
+	n = recv(c->fd, chunk, sizeof(chunk), 0);
+	if (n < 0 && (errno == EINTR || errno == EAGAIN))
+		return;
+	if (n <= 0 || frame_reader_feed(&c->reader, chunk, n) < 0) {
+		conn_close(c);
+		return;
+	}
+
+	/* the peer address identifies the node, as the datagram source did */
+	if (getpeername(c->fd, (struct sockaddr *)&ss, &sl) == 0) {
+		if (vsock)
+			src_addr = ((struct sockaddr_vm *)&ss)->svm_cid;
+		else
+			src_addr = ((struct sockaddr_in *)&ss)->sin_addr.s_addr;
+	}
+
+	while ((len = frame_reader_next(&c->reader, &payload)) != 0) {
+		if (len < 0 || len > BUFF_LEN) {
+			print_debug(LOG_ERR, "corrupt or oversized frame, closing fd %d", c->fd);
+			conn_close(c);
+			return;
+		}
+		/* copy: the reader's buffer is not aligned for struct access */
+		memcpy(msg, payload, len);
+		process_welled_message(msg, len, src_addr, c->fd);
+		if (c->fd < 0)
+			return;
+	}
+}
+
+/** handle readable sockets after select(): the listener and the connections */
+static void stream_service(fd_set *fds)
+{
+	int i;
+
+	if (FD_ISSET(myservfd, fds))
+		stream_accept();
+	for (i = 0; i < MAX_CONNS; i++) {
+		if (conns[i].fd >= 0 && FD_ISSET(conns[i].fd, fds))
+			stream_read(&conns[i]);
+	}
+}
+#endif
+
+/**
+ *	Send one message to a node's welled or gelled.
+ *	Datagram transports send to the node's address and the port of that
+ *	program. The stream transport sends a frame on the connection the node
+ *	opened; a node that has none is skipped (returns 0).
+ *	@param which - WMASTERD_PORT_WELLED or WMASTERD_PORT_GELLED
+ *	@return bytes sent, 0 if skipped, -1 on error
+ */
+static int send_to_node(struct client *node, int which, char *msg, int len)
+{
+	struct sockaddr_vm to_vm;
+	struct sockaddr_in to_in;
+
+#ifndef _WIN32
+	if (stream) {
+		int fd = (which == WMASTERD_PORT_GELLED) ? node->gelled_fd : node->welled_fd;
+		unsigned char *out;
+		size_t n;
+		ssize_t sent;
+
+		if (fd < 0)
+			return 0;
+		out = malloc(FRAME_HDR_LEN + len);
+		if (!out)
+			return -1;
+		n = frame_encode(out, FRAME_HDR_LEN + len, msg, len);
+		sent = (n > 0) ? send(fd, out, n, MSG_NOSIGNAL) : -1;
+		free(out);
+		if (sent != (ssize_t)n) {
+			/* a partial frame would desynchronize the stream: drop it */
+			struct conn *c = conn_by_fd(fd);
+
+			if (c)
+				conn_close(c);
+			return -1;
+		}
+		return len;
+	}
+#endif
+
+	if (vsock) {
+		memset(&to_vm, 0, sizeof(to_vm));
+		to_vm.svm_cid = node->address;
+		to_vm.svm_port = htons(which);
+		to_vm.svm_family = af;
+		return sendto(send_sockfd, msg, len, 0,
+				(struct sockaddr *)&to_vm, sizeof(struct sockaddr));
+	}
+	memset(&to_in, 0, sizeof(to_in));
+	to_in.sin_addr.s_addr = node->address;
+	to_in.sin_port = htons(which);
+	to_in.sin_family = af;
+	return sendto(send_sockfd, msg, len, 0,
+			(struct sockaddr *)&to_in, sizeof(struct sockaddr));
+}
+
 /**
  *	Send NMEA sentence for current location to all nodes
  */
@@ -1211,18 +1417,6 @@ void send_nmea_to_nodes(void)
 
 		ip.s_addr = curr->address;
 
-		if (vsock) {
-			memset(&servaddr_vm, 0, sizeof(servaddr_vm));
-			servaddr_vm.svm_cid = curr->address;
-			servaddr_vm.svm_port = htons(WMASTERD_PORT_GELLED);
-			servaddr_vm.svm_family = af;
-		} else {
-			memset(&servaddr_in, 0, sizeof(servaddr_in));
-			servaddr_in.sin_addr.s_addr = curr->address;
-			servaddr_in.sin_port = htons(WMASTERD_PORT_GELLED);
-			servaddr_in.sin_family = af;
-		}
-
 		/* create message buffer */
 		msg = malloc(sizeof(struct message_hdr) + NMEA_LEN);
 		if (!msg) {
@@ -1245,15 +1439,7 @@ void send_nmea_to_nodes(void)
 		memcpy(ptr, nmea, nmea_bytes);
 
 		/* send frame to this welled client */
-		if (vsock) {
-			ret = sendto(send_sockfd, (char *)msg, msg_len, 0,
-					(struct sockaddr *)&servaddr_vm,
-					sizeof(struct sockaddr));
-		} else {
-			ret = sendto(send_sockfd, (char *)msg, msg_len, 0,
-					(struct sockaddr *)&servaddr_in,
-					sizeof(struct sockaddr));
-		}
+		ret = send_to_node(curr, WMASTERD_PORT_GELLED, msg, msg_len);
 		if (ret < 0) {
 			goto err;
 		}
@@ -1270,15 +1456,7 @@ void send_nmea_to_nodes(void)
 		msg_len = sizeof(struct message_hdr) + nmea_bytes;
 		hdr->len = sizeof(struct message_hdr) + strlen(curr->loc.nmea_gga);
 		memcpy(ptr, nmea, nmea_bytes);
-		if (vsock) {
-			ret = sendto(send_sockfd, (char *)msg, msg_len, 0,
-				(struct sockaddr *)&servaddr_vm,
-				sizeof(struct sockaddr));
-		} else {
-			ret = sendto(send_sockfd, (char *)msg, msg_len, 0,
-				(struct sockaddr *)&servaddr_in,
-				sizeof(struct sockaddr));
-		}
+		ret = send_to_node(curr, WMASTERD_PORT_GELLED, msg, msg_len);
 		if (ret < 0) {
 			goto err;
 		}
@@ -1295,15 +1473,7 @@ void send_nmea_to_nodes(void)
 			msg_len = sizeof(struct message_hdr) + nmea_bytes;
 			hdr->len = sizeof(struct message_hdr) + strlen(curr->loc.nmea_pashr);
 			memcpy(ptr, nmea, nmea_bytes);
-			if (vsock) {
-				ret = sendto(send_sockfd, (char *)msg, msg_len, 0,
-					(struct sockaddr *)&servaddr_vm,
-					sizeof(struct sockaddr));
-			} else {
-				ret = sendto(send_sockfd, (char *)msg, msg_len, 0,
-					(struct sockaddr *)&servaddr_in,
-					sizeof(struct sockaddr));
-			}
+			ret = send_to_node(curr, WMASTERD_PORT_GELLED, msg, msg_len);
 			if (ret < 0) {
 				goto err;
 			}
@@ -1676,6 +1846,8 @@ void add_node(unsigned int srchost, char *vm_room, char *vm_name, char *uuid, in
 	node = malloc(sizeof(struct client));
 	node->address = srchost;
 	node->radio_id = radio_id;
+	node->welled_fd = -1;
+	node->gelled_fd = -1;
 	node->next = NULL;
 	node->time = time(NULL);
 	memset(&node->loc, 0, sizeof(struct location));
@@ -2292,19 +2464,6 @@ void relay_to_nodes(char *buf, int bytes, struct client *node)
 			continue;
 		}
 
-		int port = WMASTERD_PORT_WELLED;
-		if (vsock) {
-			memset(&servaddr_vm, 0, sizeof(servaddr_vm));
-			servaddr_vm.svm_cid = curr->address;
-			servaddr_vm.svm_port = htons(port);
-			servaddr_vm.svm_family = af;
-		} else {
-			memset(&servaddr_in, 0, sizeof(servaddr_in));
-			servaddr_in.sin_addr.s_addr = curr->address;
-			servaddr_in.sin_port = htons(port);
-			servaddr_in.sin_family = af;
-		}
-
 		/* send frame to this welled client */
 		if (send_distance) {
 			/* determine distance between the nodes */
@@ -2331,15 +2490,7 @@ void relay_to_nodes(char *buf, int bytes, struct client *node)
 		hdr->dest_radio_id = curr->radio_id;
 
 		/* send frame to this welled client */
-		if (vsock) {
-			bytes_sent = sendto(send_sockfd, (char *)buf, bytes, 0,
-					(struct sockaddr *)&servaddr_vm,
-					sizeof(struct sockaddr));
-		} else {
-			bytes_sent = sendto(send_sockfd, (char *)buf, bytes, 0,
-					(struct sockaddr *)&servaddr_in,
-					sizeof(struct sockaddr));
-		}
+		bytes_sent = send_to_node(curr, WMASTERD_PORT_WELLED, buf, bytes);
 		if (bytes_sent < 0) {
 			if (verbose) {
 				sock_error("wmasterd: sendto");
@@ -2526,12 +2677,6 @@ void recv_from_welled(void)
 {
 	char buf[VMCI_BUFF_LEN];
 	int bytes;
-	char room[UUID_LEN];
-	char old_room[UUID_LEN];
-	char name[NAME_LEN];
-	char uuid[UUID_LEN];
-	struct client *node;
-	int radio_id;
 	socklen_t client_len;
 	struct sockaddr_vm client_vm;
 	struct sockaddr_in client_in;
@@ -2562,6 +2707,28 @@ void recv_from_welled(void)
 	} else {
 		src_addr = client_in.sin_addr.s_addr;
 	}
+
+	process_welled_message(buf, bytes, src_addr, -1);
+}
+
+/**
+ *	Handle one message from a welled or gelled, however it arrived.
+ *	@param buf - the message
+ *	@param bytes - its length
+ *	@param src_addr - the sender's CID or IPv4 address
+ *	@param fd - the stream connection it came on, or -1 for a datagram
+ */
+static void process_welled_message(char *buf, int bytes, unsigned int src_addr, int fd)
+{
+	char room[UUID_LEN];
+	char old_room[UUID_LEN];
+	char name[NAME_LEN];
+	char uuid[UUID_LEN];
+	struct client *node;
+	int radio_id;
+	struct in_addr ip;
+
+	ip.s_addr = src_addr;
 
 	struct message_hdr *hdr = (struct message_hdr *)buf;
 	// TODO what if we have invalid header?
@@ -2617,12 +2784,20 @@ void recv_from_welled(void)
 		}
 	}
 
+	/* stream transport: remember which connection reaches this node */
+	if (fd >= 0) {
+		if (strncmp(hdr->name, "gelled", 6) != 0)
+			node->welled_fd = fd;
+		else if (bytes == sizeof(struct message_hdr))
+			node->gelled_fd = fd;	/* status message: a running gelled */
+	}
+
 	if (vsock) {
 		print_debug(LOG_INFO, "recv %5d bytes from node: %16u room: %6s radio: %3d",
 				bytes, src_addr, node->room, hdr->src_radio_id);
 	} else {
 		print_debug(LOG_INFO, "recv %5d bytes from node: %16s room: %6s radio: %3d",
-				bytes, inet_ntoa(client_in.sin_addr), node->room, hdr->src_radio_id);
+				bytes, inet_ntoa(ip), node->room, hdr->src_radio_id);
 	}
 
 	/* check for gelled updates from gelled-ctrl */
@@ -2633,7 +2808,7 @@ void recv_from_welled(void)
 					src_addr, hdr->src_radio_id, hdr->version);
 		} else {
 			print_debug(LOG_INFO, "node %16s radio %d is gelled %s",
-					inet_ntoa(client_in.sin_addr), hdr->src_radio_id, hdr->version);
+					inet_ntoa(ip), hdr->src_radio_id, hdr->version);
 		}
 
 		/* check for gelled updates from gelled-ctrl */
@@ -2644,7 +2819,7 @@ void recv_from_welled(void)
 						src_addr, hdr->src_radio_id);
 			} else {
 				print_debug(LOG_INFO, "gelled status received from %16s radio %3d",
-						inet_ntoa(client_in.sin_addr), hdr->src_radio_id);
+						inet_ntoa(ip), hdr->src_radio_id);
 			}
 			// TODO handle commands
 			if (hdr->cmd == WMASTERD_DELETE) {
@@ -2656,7 +2831,7 @@ void recv_from_welled(void)
 						src_addr, hdr->src_radio_id);
 			} else {
 				print_debug(LOG_INFO, "gelled update version 2 received from %16s radio %3d",
-						inet_ntoa(client_in.sin_addr), hdr->src_radio_id);
+						inet_ntoa(ip), hdr->src_radio_id);
 			}
 			char *ptr = (char *)buf + sizeof(struct message_hdr);
 
@@ -2668,7 +2843,7 @@ void recv_from_welled(void)
 						src_addr, hdr->src_radio_id);
 			} else {
 				print_debug(LOG_INFO, "gelled update version unknown received from %16s radio %3d",
-						inet_ntoa(client_in.sin_addr), hdr->src_radio_id);
+						inet_ntoa(ip), hdr->src_radio_id);
 			}
 			return;
 		}
@@ -2751,11 +2926,12 @@ int main(int argc, char *argv[])
 		{"pashr",		no_argument, 0, 'P'},
 		{"ipv4",		no_argument, 0, 'i'},
 		{"port",		required_argument, 0, 'p'},
+		{"transport",		required_argument, 0, 't'},
 		{"debug",		required_argument, 0, 'D'},
 		{"cache-file",		required_argument, 0, 'c'}
 	};
 
-	while ((opt = getopt_long(argc, argv, "hVvbrundPip:D:c:", long_options,
+	while ((opt = getopt_long(argc, argv, "hVvbrundPip:t:D:c:", long_options,
 			&long_index)) != -1) {
 		switch (opt) {
 		case 'h':
@@ -2791,6 +2967,20 @@ int main(int argc, char *argv[])
 			break;
 		case 'P':
 			send_pashr = 1;
+			break;
+		case 't':
+			if (strcmp(optarg, "stream") == 0) {
+#ifdef _WIN32
+				printf("wmasterd: the stream transport is not supported on Windows\n");
+				exit(EXIT_FAILURE);
+#endif
+				stream = 1;
+			} else if (strcmp(optarg, "dgram") == 0) {
+				stream = 0;
+			} else {
+				printf("wmasterd: unknown transport '%s' (use dgram or stream)\n", optarg);
+				show_usage(EXIT_FAILURE);
+			}
 			break;
 		case 'n':
 			gps = 0;
@@ -2917,7 +3107,7 @@ int main(int argc, char *argv[])
 #endif
 
 	/* setup client socket for sending to clients */
-	send_sockfd = socket(af, SOCK_DGRAM, 0);
+	send_sockfd = socket(af, stream ? SOCK_STREAM : SOCK_DGRAM, 0);
 	if (send_sockfd < 0) {
 		sock_error("wmasterd: socket");
 		print_debug(LOG_ERR, "error: cannot open SOCK_DGRAM client");
@@ -2927,7 +3117,7 @@ int main(int argc, char *argv[])
 	/* TODO: add a udp socket for nmea stream/coordinate input */
 
 	/* create server socket for receving from clients */
-	myservfd = socket(af, SOCK_DGRAM, 0);
+	myservfd = socket(af, stream ? SOCK_STREAM : SOCK_DGRAM, 0);
 	if (myservfd < 0) {
 		sock_error("wmasterd: socket");
 		print_debug(LOG_ERR, "error: cannot open SOCK_DGRAM server");
@@ -2956,6 +3146,21 @@ int main(int argc, char *argv[])
 		print_debug(LOG_ERR, "error: invalid address");
 		return EXIT_FAILURE;
 	}
+
+#ifndef _WIN32
+	if (stream) {
+		int one = 1;
+
+		setsockopt(myservfd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+		conns_init();
+		if (listen(myservfd, 64) < 0) {
+			sock_error("wmasterd: listen");
+			print_debug(LOG_ERR, "error: cannot listen");
+			return EXIT_FAILURE;
+		}
+		print_debug(LOG_NOTICE, "using the %s stream transport", vsock ? "vsock" : "tcp");
+	}
+#endif
 
 	if (vsock) {
 		print_debug(LOG_INFO, "listening on %u:%d",
@@ -3002,8 +3207,23 @@ int main(int argc, char *argv[])
 
 	/* We wait for incoming msg unless kill signal received */
 	while (running) {
+		int maxfd = myservfd;
+
 		FD_ZERO(&fds);
 		FD_SET(myservfd, &fds);
+#ifndef _WIN32
+		if (stream) {
+			int i;
+
+			for (i = 0; i < MAX_CONNS; i++) {
+				if (conns[i].fd >= 0) {
+					FD_SET(conns[i].fd, &fds);
+					if (conns[i].fd > maxfd)
+						maxfd = conns[i].fd;
+				}
+			}
+		}
+#endif
 
 		ret = 0;
 
@@ -3011,7 +3231,7 @@ int main(int argc, char *argv[])
 		tv.tv_sec = 0; /* seconds */
 		tv.tv_usec = 500000; /* microseconds */
 
-		ret = select(myservfd + 1, &fds, NULL, NULL, &tv);
+		ret = select(maxfd + 1, &fds, NULL, NULL, &tv);
 		if (ret < 0) {
 			/* timer error */
 			continue;
@@ -3045,7 +3265,12 @@ int main(int argc, char *argv[])
 			#endif
 
 			pthread_mutex_lock(&list_mutex);
-			recv_from_welled();
+#ifndef _WIN32
+			if (stream)
+				stream_service(&fds);
+			else
+#endif
+				recv_from_welled();
 			pthread_mutex_unlock(&list_mutex);
 
 			#ifndef _WIN32
