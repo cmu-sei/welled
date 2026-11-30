@@ -583,6 +583,27 @@ modprobe mac80211_hwsim radios=1 use_hwsim_mon=0 perm_addr=00:0c:41:00:00:00
 ./welled -a
 ```
 
+## Transports: datagrams or streams
+
+By default `welled`, `gelled` and `gelled-ctrl` send datagrams to `wmasterd`: vsock
+datagrams (VMware VMCI) or UDP with `-s <ip>` and `wmasterd -i`. KVM's virtio-vsock has no
+datagram support, and a UDP port may be filtered or unwanted, so every program also
+speaks a stream transport:
+
+| Transport | wmasterd | welled / gelled / gelled-ctrl |
+|-----------|----------|-------------------------------|
+| UDP (default with `-i`) | `wmasterd -i` | `welled -s <ip>` |
+| vsock datagram (VMware) | `wmasterd` | `welled` |
+| vsock stream (KVM, Proxmox) | `wmasterd -t stream` | `welled -t stream` |
+| TCP | `wmasterd -i -t stream` | `welled -s <ip> -t stream` |
+
+With `-t stream` each program keeps one connection to `wmasterd` (gelled-ctrl opens one per
+command) and every message is a frame: a 4-byte big-endian length and the payload. Replies,
+frames from other nodes and GPS sentences come back on the same connection, so nothing
+needs to listen on the guest and it works through NAT. A program reconnects once a second
+if the connection drops. The same `-t` option must be used on both ends. The stream
+transport is not available in the Windows builds.
+
 ## Setting the VMs location
 You must also set the location of the virtual machine if you wish to have the
 signal strength adjusted by `wmasterd`. Use `gelled-ctrl` for this purpose. The
