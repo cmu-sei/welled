@@ -1,4 +1,4 @@
-# Build the Linux programs with strict warnings and run the unit tests.
+# Build the Linux programs (Ubuntu, Fedora, Rocky Linux) with strict warnings and run the unit tests.
 name: CI
 
 on:
@@ -66,3 +66,40 @@ jobs:
         run: >-
           make -C tests check
           CFLAGS="-O1 -g -Wall -fsanitize=address,undefined -fno-omit-frame-pointer"
+
+  rpm-distros:
+    name: Build (${{ matrix.image }})
+    runs-on: ubuntu-24.04
+    container: ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: fedora:latest
+            gui: true
+          - image: rockylinux:9
+            gui: false
+    steps:
+      - name: Install dependencies
+        run: |
+          dnf install -y gcc make git pkgconf-pkg-config libnl3-devel glib2-devel \
+            libpng-devel libcurl-devel
+          if [ "${{ matrix.gui }}" = true ]; then
+            dnf install -y gtk3-devel osmgpsmap-devel gpsd-devel
+          fi
+      - uses: actions/checkout@v4
+      - name: Build with the Makefile
+        run: make -C src linux
+      - name: Build gelled-gui
+        if: matrix.gui
+        run: make -C src gelled-gui
+      - name: Strict build (-Wall -Werror -D_FORTIFY_SOURCE=3)
+        working-directory: src
+        run: |
+          flags=(-O2 -Wall -Werror -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3 '-DVERSION_STR="ci"' -DCONFIG_LIBNL30)
+          read -ra deps <<< "$(pkg-config --cflags libnl-3.0 libnl-genl-3.0 glib-2.0 libcurl libpng)"
+          for f in welled nodes wmasterd gelled gelled-ctrl; do
+            gcc "${flags[@]}" "${deps[@]}" -c "$f.c" -o "/tmp/$f.o"
+          done
+      - name: Unit tests
+        run: make -C tests check
