@@ -69,6 +69,10 @@
 #include <fcntl.h>
 
 #include "wmasterd.h"
+#ifndef _WIN32
+#include "framing.h"
+#include "wmclient.h"
+#endif
 
 /* Address used to send frames to wmasterd */
 #ifndef VMADDR_CID_HOST
@@ -106,6 +110,7 @@ int verbose;
 /** Whether to break loop after signal */
 int running;
 /** FD for vmci send */
+int stream;
 int sockfd;
 /** FD for vmci receive */
 int myservfd;
@@ -192,6 +197,7 @@ void show_usage(int exval)
 	printf("  -d, --devicemask	serial device to write NMEA GPS data\n");
 	printf("  -s, --server		wmasterd server address\n");
 	printf("  -p, --port		wmasterd server port\n");
+	printf("  -t, --transport	dgram (default) or stream (vsock STREAM, or TCP with -s)\n");
 	printf("  -m, --mapserver	use this server for map tiles\n");
 	printf("  -u, --useragent	HTTP User-Agent for tile requests\n\n");
 
@@ -712,6 +718,26 @@ void process_rmc(char *line)
 	}
 }
 
+/**
+ *	send one message to wmasterd (datagram, or a frame on the stream connection)
+ *	@return bytes sent, or -1 on error
+ */
+static int send_to_wmasterd(const void *msg, int len)
+{
+#ifndef _WIN32
+	return wm_send(msg, len);
+#else
+	if (vsock) {
+		return sendto(sockfd, msg, len, 0,
+				(struct sockaddr *)&servaddr_vm,
+				sizeof(struct sockaddr));
+	}
+	return sendto(sockfd, msg, len, 0,
+			(struct sockaddr *)&servaddr_in,
+			sizeof(struct sockaddr));
+#endif
+}
+
 void send_notification(int radio_id, int netnsid, int cmd)
 {
 	if (!sockfd) {
@@ -729,22 +755,14 @@ void send_notification(int radio_id, int netnsid, int cmd)
 	struct message_hdr hdr = {};
 
 	msg_len = sizeof(struct message_hdr);
-	memcpy(hdr.name, "welled", 6);
+	memcpy(hdr.name, "gelled", 6);
 	strncpy(hdr.version, (const char *)VERSION_STR, 8);
 	hdr.src_radio_id = radio_id;
 	hdr.len = sizeof(struct message_hdr);
 	hdr.netns = netnsid;
 	hdr.cmd = cmd;
 
-	if (vsock) {
-		bytes = sendto(sockfd, (void *)&hdr, msg_len, 0,
-				(struct sockaddr *)&servaddr_vm,
-				sizeof(struct sockaddr));
-	} else {
-		bytes = sendto(sockfd, (void *)&hdr, msg_len, 0,
-				(struct sockaddr *)&servaddr_in,
-				sizeof(struct sockaddr));
-	}
+	bytes = send_to_wmasterd(&hdr, msg_len);
 		/* this should be 8 bytes */
 	if (bytes != msg_len) {
 		perror("sendto");
@@ -781,7 +799,7 @@ void recv_from_master(void)
 		printf("setsockopt: %ld\n", WSAGetLastError());
 	}
 #else
-	if (setsockopt(myservfd, SOL_SOCKET, SO_RCVTIMEO, &tv,
+	if (!stream && setsockopt(myservfd, SOL_SOCKET, SO_RCVTIMEO, &tv,
 			 sizeof(tv)) < 0) {
 		perror("setsockopt");
 		print_debug(LOG_ERR, "Error: could not set server socket timeout");
@@ -789,6 +807,11 @@ void recv_from_master(void)
 #endif
 
 	/* receive packets from wmasterd */
+#ifndef _WIN32
+	if (stream) {
+		bytes = wm_recv(buf, BUFF_LEN);
+	} else
+#endif
 	if (vsock) {
 		bytes = recvfrom(myservfd, (char *)buf, BUFF_LEN, 0,
 				(struct sockaddr *)&cliaddr_vm, &addrlen);
@@ -920,15 +943,7 @@ void *send_status(void *arg)
 		hdr.netns = mynetns;
 		hdr.cmd = WMASTERD_UPDATE;
 
-		if (vsock) {
-			bytes = sendto(sockfd, (void *)&hdr, msg_len, 0,
-					(struct sockaddr *)&servaddr_vm,
-					sizeof(struct sockaddr));
-		} else {
-			bytes = sendto(sockfd, (void *)&hdr, msg_len, 0,
-					(struct sockaddr *)&servaddr_in,
-					sizeof(struct sockaddr));
-		}
+		bytes = send_to_wmasterd(&hdr, msg_len);
 
 		if (bytes != msg_len) {
 			perror("sendto");
@@ -1003,6 +1018,7 @@ int main(int argc, char *argv[])
 		//{"cid",	no_argument, 0, 'c'},
 		{"server",	required_argument, 0, 's'},
 		{"port",	required_argument, 0, 'p'},
+		{"transport",	required_argument, 0, 't'},
 		{"radio",	required_argument, 0, 'r'},
 		{"mapserver",	required_argument, 0, 'm'},
 		{"useragent",	required_argument, 0, 'u'},
@@ -1010,7 +1026,7 @@ int main(int argc, char *argv[])
 		{"device",		required_argument, 0, 'd'}
 	};
 
-	while ((opt = getopt_long(argc, argv, "hVvlws:p:m:u:D:d:r:", long_options,
+	while ((opt = getopt_long(argc, argv, "hVvlws:p:t:m:u:D:d:r:", long_options,
 			&long_index)) != -1) {
 		switch (opt) {
 		case 'h':
@@ -1051,6 +1067,20 @@ int main(int argc, char *argv[])
 			vsock = 0;
 			if (inet_pton(AF_INET, optarg, &wmasterd_address) == 0) {
 				printf("gelled: invalid ip address\n");
+				show_usage(EXIT_FAILURE);
+			}
+			break;
+		case 't':
+			if (strcmp(optarg, "stream") == 0) {
+#ifdef _WIN32
+				printf("gelled: the stream transport is not supported on Windows\n");
+				_exit(EXIT_FAILURE);
+#endif
+				stream = 1;
+			} else if (strcmp(optarg, "dgram") == 0) {
+				stream = 0;
+			} else {
+				printf("gelled: unknown transport '%s' (use dgram or stream)\n", optarg);
 				show_usage(EXIT_FAILURE);
 			}
 			break;
@@ -1199,6 +1229,18 @@ int main(int argc, char *argv[])
 	servaddr_in.sin_family = AF_INET;
 
 	/* setup socket to send data */
+#ifndef _WIN32
+	if (stream) {
+		/* one connection both ways; if wmasterd is not up yet, the receive
+		 * loop keeps trying */
+		sockfd = -1;
+		myservfd = -1;
+		if (wm_connect() < 0) {
+			print_debug(LOG_NOTICE, "wmasterd not reachable yet, will retry");
+		}
+		goto socket_ready;
+	}
+#endif
 	if (vsock) {
 		sockfd = socket(af, SOCK_DGRAM, 0);
 	} else {
@@ -1241,6 +1283,9 @@ int main(int argc, char *argv[])
 		_exit(EXIT_FAILURE);
 	}
 
+#ifndef _WIN32
+socket_ready:
+#endif
 	/* send up notification to wmasterd */
 	send_notification(radio_id, mynetns, WMASTERD_ADD);
 
@@ -1271,7 +1316,8 @@ int main(int argc, char *argv[])
 	print_debug(LOG_DEBUG, "Threads have been cancelled");
 
 	close(sockfd);
-	close(myservfd);
+	if (myservfd != sockfd)
+		close(myservfd);
 
 	print_debug(LOG_DEBUG, "Sockets have been closed");
 
