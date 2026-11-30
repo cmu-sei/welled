@@ -304,6 +304,18 @@ void print_debug(int level, char *format, ...)
 }
 
 /**
+ *	Copy a string that may not be NUL-terminated into a buffer of size bytes,
+ *	always NUL-terminating the result (strncpy does not)
+ */
+static void copy_str(char *dest, const char *src, size_t size)
+{
+	size_t n = strnlen(src, size - 1);
+
+	memcpy(dest, src, n);
+	dest[n] = '\0';
+}
+
+/**
  *      convert radians to degrees
  *      @param rad - angle in radians
  *      @return degrees
@@ -346,8 +358,9 @@ void dec_deg_to_dec_min(float orig, char *dest, int len)
 		}
 		if (min < 0)
 			min *= -1;
-		snprintf(temp, len, "%02d%07.4f,%c",
-				abs(deg), min, ch);
+		if (snprintf(temp, len, "%02d%07.4f,%c",
+				abs(deg), min, ch) >= len)
+			print_debug(LOG_ERR, "latitude truncated");
 		strncpy(dest, temp, len);
 		break;
 	// lon
@@ -360,8 +373,9 @@ void dec_deg_to_dec_min(float orig, char *dest, int len)
 		}
 		if (min < 0)
 			min *= -1;
-		snprintf(temp, len, "%03d%07.4f,%c",
-				abs(deg), min, ch);
+		if (snprintf(temp, len, "%03d%07.4f,%c",
+				abs(deg), min, ch) >= len)
+			print_debug(LOG_ERR, "longitude truncated");
 		strncpy(dest, temp, len);
 		break;
 	}
@@ -669,8 +683,8 @@ void update_node_location(struct client *node, struct update_2 *data)
 				}
 				memset(node->loc.follow, 0, FOLLOW_LEN);
 			} else {
-				strncpy(node->loc.follow,
-						data->follow, FOLLOW_LEN - 1);
+				copy_str(node->loc.follow,
+						data->follow, FOLLOW_LEN);
 				if (vsock) {
 					print_debug(LOG_NOTICE, "set follow to %s on %u radio %d",
 							node->loc.follow, node->address, node->radio_id);
@@ -920,7 +934,7 @@ unsigned int nmea_checksum(char *input)
 	len = strlen(input);
 
 	for (i = 0; i < len; i++) {
-		strncpy(&c, input + i, 1);
+		c = input[i];
 		checksum = checksum ^ c;
 	}
 
@@ -1100,26 +1114,30 @@ Q2 IMU Status
 	memset(temp, 0, NMEA_LEN);
 	snprintf(temp, NMEA_LEN, "GPZDA,%s,%s,-05,00", timestamp, date);
 	checksum = nmea_checksum(temp);
-	snprintf(node->loc.nmea_zda, NMEA_LEN, "$%s*%2X", temp, checksum);
+	if (snprintf(node->loc.nmea_zda, NMEA_LEN, "$%s*%02X", temp, checksum) >= NMEA_LEN)
+		print_debug(LOG_ERR, "ZDA sentence truncated");
 
 	/* RMC */
 	memset(temp, 0, NMEA_LEN);
 	snprintf(temp, NMEA_LEN, "GPRMC,%s,A,%s,%s,%.2f,%.2f,%s,,,D", timestamp, lat, lon, node->loc.velocity, node->loc.heading, rmc_date);
 	checksum = nmea_checksum(temp);
-	snprintf(node->loc.nmea_rmc, NMEA_LEN, "$%s*%2X", temp, checksum);
+	if (snprintf(node->loc.nmea_rmc, NMEA_LEN, "$%s*%02X", temp, checksum) >= NMEA_LEN)
+		print_debug(LOG_ERR, "RMC sentence truncated");
 
 	/* GGA */
 	memset(temp, 0, NMEA_LEN);
 	snprintf(temp, NMEA_LEN, "GPGGA,%s,%s,%s,2,09,1.0,%05.2f,M,0,M,0,0", timestamp, lat, lon, node->loc.altitude);
 	checksum = nmea_checksum(temp);
-	snprintf(node->loc.nmea_gga, NMEA_LEN, "$%s*%2X", temp, checksum);
+	if (snprintf(node->loc.nmea_gga, NMEA_LEN, "$%s*%02X", temp, checksum) >= NMEA_LEN)
+		print_debug(LOG_ERR, "GGA sentence truncated");
 
 	if (send_pashr) {
 		/* PASHR */
 		memset(temp, 0, NMEA_LEN);
 		snprintf(temp, NMEA_LEN, "PASHR,%s,%.2f,T,000.00,%03.2f,000.00,0.000,0.000,0.000,0,0", timestamp, node->loc.heading, node->loc.pitch);
 		checksum = nmea_checksum(temp);
-		snprintf(node->loc.nmea_pashr, NMEA_LEN, "$%s*%2X", temp, checksum);
+		if (snprintf(node->loc.nmea_pashr, NMEA_LEN, "$%s*%02X", temp, checksum) >= NMEA_LEN)
+			print_debug(LOG_ERR, "PASHR sentence truncated");
 	}
 
 	return;
@@ -1718,8 +1736,7 @@ void add_node(unsigned int srchost, char *vm_room, char *vm_name, char *uuid, in
 				node->loc.heading = cog;	/* degrees */
 				node->loc.pitch = pit;		/* degrees */
 				if (strnlen(vm_name, NAME_LEN) == 0) {
-					strncpy(node->name, name,
-						strnlen(name, NAME_LEN - 1));
+					copy_str(node->name, name, NAME_LEN);
 				}
 				break;
 			} else if (!vsock && ((strncmp(ip_address, inet_ntoa(ip), 16) == 0) && (radio_id == node->radio_id))) {
@@ -1733,8 +1750,7 @@ void add_node(unsigned int srchost, char *vm_room, char *vm_name, char *uuid, in
 				node->loc.heading = cog;	/* degrees */
 				node->loc.pitch = pit;		/* degrees */
 				if (strnlen(vm_name, NAME_LEN) == 0) {
-					strncpy(node->name, name,
-						strnlen(name, NAME_LEN - 1));
+					copy_str(node->name, name, NAME_LEN);
 				}
 				break;
 			} else {
@@ -2073,8 +2089,8 @@ void remove_node(unsigned int dsthost, int radio_id)
 		return;
 	}
 
-	strncpy(room, curr->room, strnlen(curr->room, UUID_LEN - 1));
-	strncpy(name, curr->name, strnlen(curr->name, NAME_LEN - 1));
+	copy_str(room, curr->room, UUID_LEN);
+	copy_str(name, curr->name, NAME_LEN);
 	time = curr->time;
 
 	/* delete node */
@@ -2398,7 +2414,7 @@ void update_node_info(struct client *node, struct update_2 *data)
 
 	if ((strnlen(data->name, NAME_LEN) > 0) &&
 			(strnlen(data->name, NAME_LEN) > 0)) {
-		strncpy(node->name, data->name, NAME_LEN - 1);
+		copy_str(node->name, data->name, NAME_LEN);
 		update_file = 1;
 	} else {
 		print_debug(LOG_DEBUG, "no name in update");
@@ -2406,7 +2422,7 @@ void update_node_info(struct client *node, struct update_2 *data)
 
 	if ((strnlen(data->room, UUID_LEN) > 0) &&
 			(strncmp(node->room, data->room, UUID_LEN - 1) != 0)) {
-		strncpy(node->room, data->room, UUID_LEN - 1);
+		copy_str(node->room, data->room, UUID_LEN);
 		update_file = 1;
 	} else {
 		print_debug(LOG_DEBUG, "no room in update");
@@ -2560,7 +2576,7 @@ void recv_from_welled(void)
 	node = get_node_by_radio(src_addr, radio_id);
 	if (!node) {
 		print_debug(LOG_DEBUG, "no nodes exist for this host with radio id: %d", hdr->src_radio_id);
-		strncpy(old_room, room, UUID_LEN - 1);
+		copy_str(old_room, room, UUID_LEN);
 		if (vsock) {
 			get_vm_info(src_addr, room, name, uuid);
 		}
@@ -2573,7 +2589,7 @@ void recv_from_welled(void)
 	} else if (update_room && check_room && vsock) {
 		print_debug(LOG_DEBUG, "checking vmx for room update");
 		/* check for room change if room enforced */
-		strncpy(old_room, node->room, UUID_LEN - 1);
+		copy_str(old_room, node->room, UUID_LEN);
 		if (vsock) {
 			get_vm_info(src_addr, room, name, uuid);
 		}

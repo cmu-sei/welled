@@ -487,7 +487,6 @@ int check_if_sea(double lat, double lon)
 	char xdir[256];
 	struct stat statbuf;
 	char *cachedir = "/tmp/gelled";
-	int exists;
 
 	x = ((lon + 180) / 360) * pow(2, ZOOM);
 	xtile = (int)floor(x);
@@ -655,13 +654,12 @@ void process_rmc(char *line)
 {
 	int i;
 	char *token;
-	char temp[10];
 	char digits[4];
 	char minutes[9];
 	int ret;
-	double lat;
-	double lon;
-	double velocity;
+	double lat = 0;
+	double lon = 0;
+	double velocity = 0;
 
 	/* take bearing from rmc */
 	i = 0;
@@ -766,7 +764,6 @@ void recv_from_master(void)
 	socklen_t addrlen;
 	struct timeval tv; /* timer to break us out of the recvfrom function */
 	int bytes;
-	char *srchost;
 	FILE *fp;
 	int ret;
 	struct stat buf_stat;
@@ -901,7 +898,6 @@ void *send_status(void *arg)
 {
 	int msg_len;
 	int bytes;
-	struct device_node *node;
 
 	/* TODO: add debug detail to message. wmastered would require an
 	 * adjustment to the size check it performs. this info could be:

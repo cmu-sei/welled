@@ -273,10 +273,8 @@ int get_mynetns(void)
 int main(int argc, char *argv[])
 {
 	int cid;
-	int ret;
 	int long_index;
 	int opt;
-	char *msg;
 	int msg_len;
 	int bytes;
 	struct update_2 data;
@@ -338,7 +336,7 @@ int main(int argc, char *argv[])
 
 	key_value_str = g_key_file_get_string(gkf, "gelled", "name", NULL);
 	if (key_value_str)
-		g_snprintf(data.name, 1024, "%s", key_value_str);
+		g_snprintf(data.name, sizeof(data.name), "%s", key_value_str);
 
 	key_value_str = g_key_file_get_string(gkf, "gelled", "follow", NULL);
 	if (key_value_str)
@@ -378,7 +376,7 @@ options:
 			radio_id = atoi(optarg);
 			break;
 		case 'R':
-			strncpy(data.room, optarg, UUID_LEN);
+			snprintf(data.room, sizeof(data.room), "%s", optarg);
 			break;
 		case 'y':
 			data.latitude = strtof(optarg, NULL);
@@ -421,10 +419,10 @@ options:
 			break;
 		case 'f':
 			/* sync to another vm's gps feed */
-			strncpy(data.follow, optarg, FOLLOW_LEN);
+			snprintf(data.follow, sizeof(data.follow), "%s", optarg);
 			break;
 		case 'n':
-			strncpy(data.name, optarg, NAME_LEN);
+			snprintf(data.name, sizeof(data.name), "%s", optarg);
 			break;
 		case 'D':
 			loglevel = atoi(optarg);
