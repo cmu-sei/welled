@@ -1,0 +1,207 @@
+/* End-to-end test of the stream transport: a real wmasterd (-i -t stream, TCP
+ * on loopback) and two fake welled clients. Run by `make check` through
+ * tests/stream_e2e.sh, which starts wmasterd and passes the port. */
+#include <arpa/inet.h>
+#include <errno.h>
+#include <netinet/in.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <unistd.h>
+#include "minitest.h"
+#include "../src/wmasterd.h"
+#include "../src/framing.h"
+
+static int port;
+
+static int dial(void)
+{
+	struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons(port) };
+	struct timeval tv = { 2, 0 };
+	int fd = socket(AF_INET, SOCK_STREAM, 0);
+
+	inet_pton(AF_INET, "127.0.0.1", &a.sin_addr);
+	setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+	if (connect(fd, (struct sockaddr *)&a, sizeof(a)) < 0) {
+		close(fd);
+		return -1;
+	}
+	return fd;
+}
+
+/* send msg as one frame, optionally split into pieces of `chunk` bytes */
+static void send_frame(int fd, const void *msg, int len, int chunk)
+{
+	unsigned char out[4 + 2048];
+	size_t n = frame_encode(out, sizeof(out), msg, len), off;
+
+	for (off = 0; off < n; off += chunk) {
+		size_t k = (n - off < (size_t)chunk) ? n - off : (size_t)chunk;
+
+		send(fd, out + off, k, MSG_NOSIGNAL);
+		usleep(2000);
+	}
+}
+
+static int send_welled(int fd, int radio, int cmd, const char *payload, int plen, int chunk)
+{
+	char buf[2048];
+	struct message_hdr hdr = {};
+
+	memcpy(hdr.name, "welled", 6);
+	strncpy(hdr.version, "test", 8);
+	hdr.src_radio_id = radio;
+	hdr.cmd = cmd;
+	hdr.len = sizeof(hdr) + plen;
+	memcpy(buf, &hdr, sizeof(hdr));
+	memcpy(buf + sizeof(hdr), payload, plen);
+	send_frame(fd, buf, sizeof(hdr) + plen, chunk);
+	return sizeof(hdr) + plen;
+}
+
+/* read one frame; returns payload length, 0 on timeout/close */
+static int recv_frame(int fd, struct frame_reader *r, char *out, int cap)
+{
+	const unsigned char *p;
+	char chunk[2048];
+	int n;
+
+	for (;;) {
+		n = frame_reader_next(r, &p);
+		if (n > 0 && n <= cap) {
+			memcpy(out, p, n);
+			return n;
+		}
+		if (n != 0)
+			return 0;
+		n = recv(fd, chunk, sizeof(chunk), 0);
+		if (n <= 0)
+			return 0;
+		frame_reader_feed(r, chunk, n);
+	}
+}
+
+TEST(test_frame_relayed_between_two_welleds)
+{
+	int a = dial(), b = dial();
+	struct frame_reader ra, rb;
+	char payload[200], got[2048];
+	int i, n;
+
+	CHECK(a >= 0 && b >= 0, "both connect");
+	frame_reader_init(&ra);
+	frame_reader_init(&rb);
+	for (i = 0; i < 200; i++)
+		payload[i] = (char)i;
+
+	/* registration: a status message from each radio */
+	send_welled(a, 0, WMASTERD_UPDATE, "", 0, 1000);
+	send_welled(b, 1, WMASTERD_UPDATE, "", 0, 1000);
+	usleep(200000);
+
+	/* a sends a frame to the room; b must receive it intact */
+	send_welled(a, 0, WMASTERD_FRAME, payload, sizeof(payload), 1000);
+	n = recv_frame(b, &rb, got, sizeof(got));
+	CHECK(n == (int)(sizeof(struct message_hdr) + sizeof(payload)), "b got %d bytes", n);
+	if (n > 0) {
+		struct message_hdr *h = (struct message_hdr *)got;
+
+		CHECK(h->cmd == WMASTERD_FRAME && h->src_radio_id == 0, "header cmd %d src radio %d", h->cmd, h->src_radio_id);
+		CHECK(h->dest_radio_id == 1, "addressed to radio 1, got %d", h->dest_radio_id);
+		CHECK(memcmp(got + sizeof(*h), payload, sizeof(payload)) == 0, "payload intact");
+	}
+	close(a);
+	close(b);
+	frame_reader_free(&ra);
+	frame_reader_free(&rb);
+}
+
+TEST(test_frame_sent_one_byte_at_a_time)
+{
+	int a = dial(), b = dial();
+	struct frame_reader rb;
+	char got[2048];
+	int n;
+
+	frame_reader_init(&rb);
+	send_welled(a, 2, WMASTERD_UPDATE, "", 0, 1000);
+	send_welled(b, 3, WMASTERD_UPDATE, "", 0, 1000);
+	usleep(200000);
+	/* worst case split: wmasterd must reassemble the frame */
+	send_welled(a, 2, WMASTERD_FRAME, "dribble", 7, 1);
+	n = recv_frame(b, &rb, got, sizeof(got));
+	CHECK(n == (int)(sizeof(struct message_hdr) + 7), "reassembled, b got %d bytes", n);
+	close(a);
+	close(b);
+	frame_reader_free(&rb);
+}
+
+TEST(test_corrupt_length_drops_only_that_connection)
+{
+	int bad = dial(), good = dial(), peer = dial();
+	struct frame_reader rp;
+	unsigned char junk[8] = { 0xff, 0xff, 0xff, 0xff, 1, 2, 3, 4 };
+	char got[2048], c;
+	int n;
+
+	frame_reader_init(&rp);
+	send_welled(good, 4, WMASTERD_UPDATE, "", 0, 1000);
+	send_welled(peer, 5, WMASTERD_UPDATE, "", 0, 1000);
+	usleep(100000);
+	send(bad, junk, sizeof(junk), MSG_NOSIGNAL);
+	usleep(100000);
+	CHECK(recv(bad, &c, 1, 0) == 0, "wmasterd closed the corrupt connection");
+	send_welled(good, 4, WMASTERD_FRAME, "still works", 11, 1000);
+	n = recv_frame(peer, &rp, got, sizeof(got));
+	CHECK(n == (int)(sizeof(struct message_hdr) + 11), "others keep working, got %d", n);
+	close(bad);
+	close(good);
+	close(peer);
+	frame_reader_free(&rp);
+}
+
+TEST(test_peer_disconnect_is_survived)
+{
+	int a = dial(), b = dial(), c, d;
+	struct frame_reader rb;
+	char got[2048];
+	int n;
+
+	frame_reader_init(&rb);
+	send_welled(a, 6, WMASTERD_UPDATE, "", 0, 1000);
+	send_welled(b, 7, WMASTERD_UPDATE, "", 0, 1000);
+	usleep(100000);
+	close(a);	/* VM powered off */
+	usleep(100000);
+	send_welled(b, 7, WMASTERD_FRAME, "to nobody", 9, 1000);	/* relay to a dead peer */
+	usleep(100000);
+	/* wmasterd must still serve new connections */
+	c = dial();
+	d = dial();
+	CHECK(c >= 0 && d >= 0, "still accepting");
+	send_welled(c, 8, WMASTERD_UPDATE, "", 0, 1000);
+	send_welled(d, 9, WMASTERD_UPDATE, "", 0, 1000);
+	usleep(100000);
+	send_welled(c, 8, WMASTERD_FRAME, "after", 5, 1000);
+	n = recv_frame(d, &rb, got, sizeof(got));
+	CHECK(n == (int)(sizeof(struct message_hdr) + 5), "relay works after a peer vanished, got %d", n);
+	close(b);
+	close(c);
+	close(d);
+	frame_reader_free(&rb);
+}
+
+int main(int argc, char **argv)
+{
+	if (argc < 2) {
+		printf("usage: %s <wmasterd tcp port>\n", argv[0]);
+		return 2;
+	}
+	port = atoi(argv[1]);
+	RUN(test_frame_relayed_between_two_welleds);
+	RUN(test_frame_sent_one_byte_at_a_time);
+	RUN(test_corrupt_length_drops_only_that_connection);
+	RUN(test_peer_disconnect_is_survived);
+	return DONE();
+}
