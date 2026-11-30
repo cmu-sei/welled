@@ -119,6 +119,8 @@ struct sockaddr_vm myservaddr_vm;
 struct sockaddr_in myservaddr_in;
 /** server address for OSM tiles */
 char *mapserver;
+/** HTTP User-Agent for tile requests (OSM tile policy: must identify the application) */
+char *useragent = "gelled/" VERSION_STR " (welled Wi-Fi emulation)";
 /** device mask for write */
 char *dev_mask;
 /** device path for write */
@@ -190,7 +192,8 @@ void show_usage(int exval)
 	printf("  -d, --devicemask	serial device to write NMEA GPS data\n");
 	printf("  -s, --server		wmasterd server address\n");
 	printf("  -p, --port		wmasterd server port\n");
-	printf("  -m, --mapserver	use this server for map tiles\n\n");
+	printf("  -m, --mapserver	use this server for map tiles\n");
+	printf("  -u, --useragent	HTTP User-Agent for tile requests\n\n");
 
 	printf("Copyright (C) 2015-2024 Carnegie Mellon University\n\n");
 	printf("License GPLv2: GNU GPL version 2 <http://gnu.org/licenses/gpl.html>\n");
@@ -317,13 +320,17 @@ int download_osm_tile(int x, int y, int zoom, char *filename)
 			curl_easy_setopt(curl, CURLOPT_VERBOSE, 1);
 		}
 		curl_easy_setopt(curl, CURLOPT_WRITEDATA, png_write);
-		curl_easy_setopt(curl, CURLOPT_USERAGENT, "curl/8.0.1");
+		curl_easy_setopt(curl, CURLOPT_USERAGENT, useragent);
+		/* treat HTTP errors (403 blocked, 404) as failures, not as tile data */
+		curl_easy_setopt(curl, CURLOPT_FAILONERROR, 1L);
+		curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
 		res = curl_easy_perform(curl);
 		curl_easy_cleanup(curl);
 		fclose(png_write);
 		if (res != CURLE_OK) {
-			print_debug(LOG_ERR, "curl failed to retrieve tile");
-			print_debug(LOG_DEBUG, "%s", curl_easy_strerror(res));
+			print_debug(LOG_ERR, "curl failed to retrieve tile: %s", curl_easy_strerror(res));
+			/* don't leave an empty/partial file that looks cached forever */
+			unlink(filename);
 			return -1;
 		}
 	} else {
@@ -439,75 +446,25 @@ int read_png(png_data *pixels, char *filename)
  */
 int land_or_sea_check_color(int red, int green, int blue)
 {
-	int ret = -1;
+	/*
+	 * Only water has a defined colour; everything else on the map (land,
+	 * roads, buildings, forest, parks, labels, borders) is not water.
+	 * OSM Carto water is #aad3df; #b5d0d0 is the older water colour.
+	 */
+	static const unsigned char water[][3] = {
+		{170, 211, 223},
+		{181, 208, 208},
+	};
+	size_t i;
 
-	if (red == 181 && green == 208 && blue == 208) {
-		/* sea, blue */
-		ret = 1;
-	} else if (red == 170 && green == 211 && blue == 223) {
-		/* sea, blue */
-		ret = 1;
-	} else if (red == 181 && green == 253 && blue == 253) {
-		/* boundary, purple, shade 1 */
-		ret = -1;
-	} else if (red == 181 && green == 92 && blue == 162) {
-		/* boundary, purple, shade 2 */
-		ret = -1;
-	} else if (red == 166 && green == 169 && blue == 192) {
-		/* boundary, purple */
-		ret = -1;
-	} else if (red == 170 && green == 170 && blue == 170) {
-		/* gray like a dock at a port */
-		ret = -1;
-	} else if (red == 181 && green == 213 && blue == 213) {
-		/* text */
-		ret = -1;
-	} else if (red == 181 && green == 174 && blue == 174) {
-		/* text */
-		ret = -1;
-	} else if (red == 181 && green == 105 && blue == 252) {
-		/* blue boundary */
-		ret = -1;
-	} else if (red == 181 && green == 122 && blue == 245) {
-		/* boundary */
-		ret = -1;
-	} else if (red == 181 && green == 110 && blue == 249) {
-		/* boundary */
-		ret = -1;
-	} else if (red == 181 && green == 157 && blue == 187) {
-		/* text */
-		ret = -1;
-	} else if (red == 181 && green == 104 && blue == 166) {
-		/* boundary? */
-		ret = -1;
-	} else if (red == 181 && green == 102 && blue == 253) {
-		/* boundary? */
-		ret = -1;
-	} else if (red == 197 && green == 216 && blue == 214) {
-		/* boundary with land? */
-		ret = 0;
-	} else if (red == 241 && green == 238 && blue == 232) {
-		/* boundary with land? */
-		ret = 0;
-	} else if (red == 217 && green == 208 && blue == 201) {
-		/* grey like a building */
-		ret = 0;
-	} else if (red == 181 && green == 238 && blue == 232) {
-		/* land */
-		ret = 0;
-	} else if (red == 242 && green == 239 && blue == 233) {
-		/* land */
-		ret = 0;
+	for (i = 0; i < sizeof(water) / sizeof(water[0]); i++) {
+		if (red == water[i][0] && green == water[i][1] && blue == water[i][2]) {
+			print_debug(LOG_DEBUG, "This tile is water");
+			return 1;
+		}
 	}
-
-	if (ret == 0) {
-		print_debug(LOG_DEBUG, "This tile is land");
-	} else if (ret == 1) {
-		print_debug(LOG_DEBUG, "This tile is water");
-	} else {
-		print_debug(LOG_INFO, "Unkown tile: Red: %d, Green: %d, Blue: %d", red, green, blue);
-	}
-	return ret;
+	print_debug(LOG_DEBUG, "This tile is land (Red: %d, Green: %d, Blue: %d)", red, green, blue);
+	return 0;
 }
 
 
@@ -579,8 +536,8 @@ int check_if_sea(double lat, double lon)
 	}
 #endif
 
-	stat(pngfile, &statbuf);
-	if (!S_ISREG(statbuf.st_mode)) {
+	/* missing, not a regular file, or empty (failed earlier download) -> fetch */
+	if (stat(pngfile, &statbuf) != 0 || !S_ISREG(statbuf.st_mode) || statbuf.st_size == 0) {
 		if (download_osm_tile(xtile, ytile, ZOOM, pngfile)) {
 			print_debug(LOG_ERR, "could not download tile");
 			return -1;
@@ -1052,11 +1009,12 @@ int main(int argc, char *argv[])
 		{"port",	required_argument, 0, 'p'},
 		{"radio",	required_argument, 0, 'r'},
 		{"mapserver",	required_argument, 0, 'm'},
+		{"useragent",	required_argument, 0, 'u'},
 		{"debug",		required_argument, 0, 'D'},
 		{"device",		required_argument, 0, 'd'}
 	};
 
-	while ((opt = getopt_long(argc, argv, "hVvlws:p:m:D:d:r:", long_options,
+	while ((opt = getopt_long(argc, argv, "hVvlws:p:m:u:D:d:r:", long_options,
 			&long_index)) != -1) {
 		switch (opt) {
 		case 'h':
@@ -1086,6 +1044,9 @@ int main(int argc, char *argv[])
 			break;
 		case 'l':
 			land = 1;
+			break;
+		case 'u':
+			useragent = optarg;
 			break;
 		case 'm':
 			mapserver = optarg;
