@@ -6,3 +6,4 @@ latex/
 .*swp
 dist/*
 tmp/
+rpmbuild/
