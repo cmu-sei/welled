@@ -131,7 +131,8 @@ void show_usage(int exval)
 	printf("  -n, --name       name for this this machine\n");
 	printf("  -s, --server	   wmasterd server address\n");
 	printf("  -p, --port	   wmasterd server port\n");
-	printf("  -t, --transport  dgram (default) or stream (vsock STREAM, or TCP with -s)\n");
+	printf("  -t, --transport  dgram (default) or stream (vsock STREAM, or TCP with -s);\n");
+	printf("                   the default can be set with WELLED_TRANSPORT=stream\n");
 
 	printf("\n");
 	printf("Copyright (C) 2015-2024 Carnegie Mellon University\n\n");
@@ -298,6 +299,17 @@ int main(int argc, char *argv[])
 	loglevel = -1;
 	vsock = 1;
 	port = WMASTERD_PORT;
+	/* programs that run gelled-ctrl (sibs) cannot all pass -t: let the
+	 * environment choose the default transport; -t still overrides it */
+	{
+		const char *env_transport = getenv("WELLED_TRANSPORT");
+
+		if (env_transport && strcmp(env_transport, "stream") == 0) {
+#ifndef _WIN32
+			stream = 1;
+#endif
+		}
+	}
 	msg_len = sizeof(struct update_2);
 
 	memset(&data, 0, msg_len);
@@ -675,6 +687,9 @@ options:
 
 	close(sockfd);
 
+	/* _exit() does not flush stdio: without this the output is lost when
+	 * stdout is a pipe or a file */
+	fflush(stdout);
 	_exit(EXIT_SUCCESS);
 }
 

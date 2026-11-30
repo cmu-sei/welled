@@ -5,3 +5,4 @@ test_gelled
 test_framing
 test_stream_e2e
 wmasterd_bin
+gelled_ctrl_bin
