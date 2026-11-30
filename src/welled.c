@@ -74,6 +74,7 @@
 /* vmci_sockets removed in favor of more generic vm_scockets */
 #include <linux/vm_sockets.h>
 
+#include "framing.h"
 #include "welled.h"
 #include "wmasterd.h"
 #include "ieee80211.h"
@@ -120,6 +121,8 @@ struct nl_sock *sock;
 struct nl_cb *cb;
 /** For the family ID used by hwsim */
 int hwsim_genl_family_id;
+/** use a stream transport (vsock STREAM or TCP) instead of datagrams */
+int stream;
 /** FD for wmasterd send */
 int sockfd;
 /** FD for wmasterd receive */
@@ -128,6 +131,8 @@ int myservfd;
 struct sockaddr_vm servaddr_vm;
 /** sockaddr_vm for ipv4 send */
 struct sockaddr_in servaddr_in;
+
+static int wm_send(const void *msg, int len);
 /** sockaddr_vm for vmci receive */
 struct sockaddr_vm myservaddr_vm;
 /** sockaddr_vm for ipv4 receive */
@@ -167,7 +172,7 @@ void show_usage(int exval)
 
 	printf("welled - wireless emulation link layer exchange daemon\n\n");
 
-	printf("Usage: welled [-hVavN] [-s <ip_address>] [-p <port>] [-D <level>]\n\n");
+	printf("Usage: welled [-hVavN] [-s <ip_address>] [-p <port>] [-t <transport>] [-D <level>]\n\n");
 
 	printf("Options:\n");
 	printf("  -h, --help	print this help and exit\n");
@@ -175,6 +180,7 @@ void show_usage(int exval)
 	printf("  -a, --any	deprecated, ignored (was: allow any mac address)\n");
 	printf("  -s, --server	wmasterd server address\n");
 	printf("  -p, --port	wmasterd server port\n");
+	printf("  -t, --transport	dgram (default) or stream (vsock STREAM, or TCP with -s)\n");
 	printf("  -D, --debug   debug level for syslog\n");
 	printf("  -N, --nldebug   show netlink debug\n");
 	printf("  -v, --verbose	verbose output\n\n");
@@ -1404,15 +1410,7 @@ tx_attempts[4].count   0
 		memcpy(message + hdr_size, nlh, msg_len);
 
 		pthread_mutex_lock(&send_mutex);
-		if (vsock) {
-			bytes = sendto(sockfd, (char *)message, len, 0,
-					(struct sockaddr *)&servaddr_vm,
-					sizeof(struct sockaddr));
-		} else {
-			bytes = sendto(sockfd, (char *)message, len, 0,
-					(struct sockaddr *)&servaddr_in,
-					sizeof(struct sockaddr));
-		}
+		bytes = wm_send(message, len);
 		pthread_mutex_unlock(&send_mutex);
 		if (bytes < 0) {
 			/* wmasterd probably down */
@@ -1707,15 +1705,7 @@ static void generate_ack_frame(uint32_t freq, struct ether_addr *src,
 		}
 
 		pthread_mutex_lock(&send_mutex);
-		if (vsock) {
-			bytes = sendto(sockfd, (char *)message, len, 0,
-					(struct sockaddr *)&servaddr_vm,
-					sizeof(struct sockaddr));
-		} else {
-			bytes = sendto(sockfd, (char *)message, len, 0,
-					(struct sockaddr *)&servaddr_in,
-					sizeof(struct sockaddr));
-		}
+		bytes = wm_send(message, len);
 		pthread_mutex_unlock(&send_mutex);
 		if (bytes < 0) {
 			/* wmasterd probably down */
@@ -1882,6 +1872,161 @@ int process_fc_field(int frame_control, char *rx_or_tx, unsigned long long cooki
 	return should_ack;
 }
 
+/* --- Transport to wmasterd: datagrams, or frames on one stream connection --- */
+
+/** frames received from wmasterd on the stream connection */
+static struct frame_reader wm_reader;
+/** serializes writes (and reconnects) on the stream connection */
+static pthread_mutex_t wm_stream_lock = PTHREAD_MUTEX_INITIALIZER;
+
+/**
+ *	connect the stream socket to wmasterd; sockfd and myservfd are then the
+ *	same descriptor. Call with wm_stream_lock held (or before threads start).
+ *	@return 0 on success, -1 on failure (sockfd is -1)
+ */
+static int wm_connect(void)
+{
+	struct timeval tv;
+	int fd;
+	int ret;
+
+	if (sockfd > 0) {
+		close(sockfd);
+	}
+	sockfd = -1;
+	myservfd = -1;
+	frame_reader_free(&wm_reader);
+	frame_reader_init(&wm_reader);
+
+	fd = socket(af, SOCK_STREAM, 0);
+	if (fd < 0) {
+		perror("socket");
+		return -1;
+	}
+	/* writes and reads must not block the frame path forever */
+	tv.tv_sec = 1;
+	tv.tv_usec = 0;
+	setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+	setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+	if (vsock) {
+		ret = connect(fd, (struct sockaddr *)&servaddr_vm, sizeof(servaddr_vm));
+	} else {
+		ret = connect(fd, (struct sockaddr *)&servaddr_in, sizeof(servaddr_in));
+	}
+	if (ret < 0) {
+		close(fd);
+		return -1;
+	}
+	sockfd = fd;
+	myservfd = fd;
+	print_debug(LOG_NOTICE, "connected to wmasterd (stream)");
+	return 0;
+}
+
+/**
+ *	send one message to wmasterd
+ *	@return bytes sent, or -1 on error
+ */
+static int wm_send(const void *msg, int len)
+{
+	unsigned char *out;
+	size_t n;
+	ssize_t sent;
+
+	if (!stream) {
+		if (vsock) {
+			return sendto(sockfd, msg, len, 0,
+					(struct sockaddr *)&servaddr_vm,
+					sizeof(struct sockaddr));
+		}
+		return sendto(sockfd, msg, len, 0,
+				(struct sockaddr *)&servaddr_in,
+				sizeof(struct sockaddr));
+	}
+
+	out = malloc(FRAME_HDR_LEN + len);
+	if (!out)
+		return -1;
+	n = frame_encode(out, FRAME_HDR_LEN + len, msg, len);
+	pthread_mutex_lock(&wm_stream_lock);
+	if (n == 0 || sockfd < 0) {
+		sent = -1;
+	} else {
+		sent = send(sockfd, out, n, MSG_NOSIGNAL);
+		if (sent != (ssize_t)n) {
+			/* a partial frame would desynchronize the stream: make the
+			 * receive thread see the end of the connection and reconnect */
+			shutdown(sockfd, SHUT_RDWR);
+			sent = -1;
+		}
+	}
+	pthread_mutex_unlock(&wm_stream_lock);
+	free(out);
+	return (sent < 0) ? -1 : len;
+}
+
+/**
+ *	receive one message from wmasterd over the stream connection, waiting
+ *	up to a second. Reconnects when the connection is gone.
+ *	@return the message length, or -1 if there is none (yet)
+ */
+static int wm_recv(char *buf, int cap)
+{
+	char chunk[WMASTERD_BUFF_LEN];
+	const unsigned char *payload;
+	ssize_t r;
+	int len;
+	int fd;
+
+	for (;;) {
+		len = frame_reader_next(&wm_reader, &payload);
+		if (len > 0) {
+			if (len > cap)
+				continue;	/* too big for us: drop it */
+			memcpy(buf, payload, len);
+			return len;
+		}
+		if (len < 0) {
+			print_debug(LOG_ERR, "corrupt frame from wmasterd, reconnecting");
+			shutdown(sockfd, SHUT_RDWR);
+			frame_reader_free(&wm_reader);
+			frame_reader_init(&wm_reader);
+			continue;
+		}
+
+		pthread_mutex_lock(&wm_stream_lock);
+		fd = sockfd;
+		if (fd < 0 && wm_connect() < 0) {
+			pthread_mutex_unlock(&wm_stream_lock);
+			sleep(1);	/* wmasterd not reachable: retry */
+			return -1;
+		}
+		fd = sockfd;
+		pthread_mutex_unlock(&wm_stream_lock);
+
+		r = recv(fd, chunk, sizeof(chunk), 0);
+		if (r > 0) {
+			if (frame_reader_feed(&wm_reader, chunk, r) < 0)
+				return -1;
+			continue;
+		}
+		if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR))
+			return -1;
+
+		/* end of stream or error: reconnect */
+		print_debug(LOG_NOTICE, "connection to wmasterd lost");
+		pthread_mutex_lock(&wm_stream_lock);
+		if (sockfd == fd) {
+			close(sockfd);
+			sockfd = -1;
+			myservfd = -1;
+		}
+		pthread_mutex_unlock(&wm_stream_lock);
+		sleep(1);
+		return -1;
+	}
+}
+
 /**
  *	@brief parse data received from wmasterd.
  *	At the moment, this will not
@@ -1922,7 +2067,7 @@ void recv_from_wmasterd(void)
 	tv.tv_sec = 1;
 	tv.tv_usec = 0;
 
-	if (setsockopt(myservfd, SOL_SOCKET, SO_RCVTIMEO, &tv,
+	if (!stream && setsockopt(myservfd, SOL_SOCKET, SO_RCVTIMEO, &tv,
 			 sizeof(tv)) < 0) {
 		perror("setsockopt");
 	}
@@ -1935,7 +2080,12 @@ void recv_from_wmasterd(void)
 		memset(&client_in, 0, client_len);
 	}
 
-	if (vsock) {
+	if (stream) {
+		bytes = wm_recv(buf, WMASTERD_BUFF_LEN);
+		/* the log lines below print the sender */
+		client_vm = servaddr_vm;
+		client_in = servaddr_in;
+	} else if (vsock) {
 		bytes = recvfrom(myservfd, (char *)buf, WMASTERD_BUFF_LEN, 0,
 				(struct sockaddr *)&client_vm, &client_len);
 	} else {
@@ -2552,15 +2702,7 @@ void *send_status(void *arg)
 		hdr.cmd = WMASTERD_UPDATE;
 
 		pthread_mutex_lock(&send_mutex);
-		if (vsock) {
-			bytes = sendto(sockfd, (void *)&hdr, msg_len, 0,
-					(struct sockaddr *)&servaddr_vm,
-					sizeof(struct sockaddr));
-		} else {
-			bytes = sendto(sockfd, (void *)&hdr, msg_len, 0,
-					(struct sockaddr *)&servaddr_in,
-					sizeof(struct sockaddr));
-		}
+		bytes = wm_send(&hdr, msg_len);
 		pthread_mutex_unlock(&send_mutex);
 
 		if (bytes != msg_len) {
@@ -2649,15 +2791,7 @@ void send_notification(int radio_id, int netnsid, int cmd)
 	hdr.netns = netnsid;
 	hdr.cmd = cmd;
 
-	if (vsock) {
-		bytes = sendto(sockfd, (void *)&hdr, msg_len, 0,
-				(struct sockaddr *)&servaddr_vm,
-				sizeof(struct sockaddr));
-	} else {
-		bytes = sendto(sockfd, (void *)&hdr, msg_len, 0,
-				(struct sockaddr *)&servaddr_in,
-				sizeof(struct sockaddr));
-	}
+	bytes = wm_send(&hdr, msg_len);
 		/* this should be 8 bytes */
 	if (bytes != msg_len) {
 		perror("sendto");
@@ -2991,7 +3125,6 @@ int get_mynetns(void)
 int main(int argc, char *argv[])
 {
 	int euid;
-	int af;
 	int opt;
 	int cid;
 	int ret;
@@ -3028,11 +3161,12 @@ int main(int argc, char *argv[])
 		//{"cid",		no_argument, 0, 'c'},
 		{"server",	required_argument, 0, 's'},
 		{"port",	required_argument, 0, 'p'},
+		{"transport",	required_argument, 0, 't'},
 		{"nldebug",	required_argument, 0, 'N'},
 		{"debug",	required_argument, 0, 'D'}
 	};
 
-	while ((opt = getopt_long(argc, argv, "hVavNs:p:D:", long_options,
+	while ((opt = getopt_long(argc, argv, "hVavNs:p:t:D:", long_options,
 			&long_index)) != -1) {
 		switch (opt) {
 		case 'h':
@@ -3061,6 +3195,16 @@ int main(int argc, char *argv[])
 				show_usage(EXIT_SUCCESS);
 			}
 			printf("welled: syslog level set to %d\n", loglevel);
+			break;
+		case 't':
+			if (strcmp(optarg, "stream") == 0) {
+				stream = 1;
+			} else if (strcmp(optarg, "dgram") == 0) {
+				stream = 0;
+			} else {
+				printf("welled: unknown transport '%s' (use dgram or stream)\n", optarg);
+				show_usage(EXIT_FAILURE);
+			}
 			break;
 		case 'p':
 			port = atoi(optarg);
@@ -3220,12 +3364,20 @@ int main(int argc, char *argv[])
 	servaddr_in.sin_family = AF_INET;
 
 	/* setup socket to send data */
-	if (vsock) {
+	if (stream) {
+		/* one connection both ways; if wmasterd is not up yet, the receive
+		 * thread keeps trying */
+		sockfd = -1;
+		myservfd = -1;
+		if (wm_connect() < 0) {
+			print_debug(LOG_NOTICE, "wmasterd not reachable yet, will retry");
+		}
+	} else if (vsock) {
 		sockfd = socket(af, SOCK_DGRAM, 0);
 	} else {
 		sockfd = socket(af, SOCK_DGRAM, IPPROTO_UDP);
 	}
-	if (sockfd < 0) {
+	if (!stream && sockfd < 0) {
 		perror("socket");
 		free_mem();
 		_exit(EXIT_FAILURE);
@@ -3240,7 +3392,11 @@ int main(int argc, char *argv[])
 		get_radio(id);
 	}
 
-	/* create server socket to receive data */
+	/* create server socket to receive data (the stream transport receives
+	 * on its connection) */
+	if (stream) {
+		goto skip_server_socket;
+	}
 	if (vsock) {
 		myservfd = socket(af, SOCK_DGRAM, 0);
 	} else {
@@ -3273,6 +3429,7 @@ int main(int argc, char *argv[])
 		_exit(EXIT_FAILURE);
 	}
 
+skip_server_socket:
 	if (verbose)
 		printf("################################################################################\n");
 
@@ -3330,7 +3487,8 @@ int main(int argc, char *argv[])
 	print_debug(LOG_DEBUG, "Threads have been cancelled");
 
 	close(sockfd);
-	close(myservfd);
+	if (myservfd != sockfd)
+		close(myservfd);
 	close(ioctl_fd);
 
 	print_debug(LOG_DEBUG, "Sockets have been closed");
