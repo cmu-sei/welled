@@ -1,5 +1,10 @@
 #include <osm-gps-map.h>
 #include <gtk/gtk.h>
+
+/* G_APPLICATION_DEFAULT_FLAGS needs GLib 2.74; Ubuntu 22.04 has 2.72 */
+#if !GLIB_CHECK_VERSION(2, 74, 0)
+#define G_APPLICATION_DEFAULT_FLAGS G_APPLICATION_FLAGS_NONE
+#endif
 #include <pthread.h>
 #include <gps.h>
 #include <stdlib.h>
