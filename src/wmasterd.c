@@ -339,7 +339,7 @@ void dec_deg_to_dec_min(float orig, char *dest, int len)
 	// lat
 	case 12:
 		temp = calloc(len + 1, 1);
-		if (deg < 0) {
+		if (orig < 0) {  /* not deg: (int)-0.5 == 0 lost the sign */
 			ch = 'S';
 		} else {
 			ch = 'N';
@@ -353,7 +353,7 @@ void dec_deg_to_dec_min(float orig, char *dest, int len)
 	// lon
 	case 13:
 		temp = calloc(len + 1, 1);
-		if (deg < 0) {
+		if (orig < 0) {  /* not deg: (int)-0.5 == 0 lost the sign */
 			ch = 'W';
 		} else {
 			ch = 'E';
