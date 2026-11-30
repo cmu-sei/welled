@@ -108,7 +108,7 @@ void show_usage(int exval)
 
 	printf("gelled-ctrl - control program for GPS emulation\n\n");
 
-	printf("Usage: gelled-ctrl [-hVv] [-r<radio_id>] [-R<room>] [-x<lon>|-y<lat>|-k<speed>|-d<heading>|-p<pitch>] [-f<vm_name>] [-n <name>]\n\n");
+	printf("Usage: gelled-ctrl [-hVv] [-r<radio_id>] [-R<room>] [-x<lon>|-y<lat>|-k<speed>|-d<heading>|-P<pitch>] [-f<vm_name>] [-n <name>]\n\n");
 
 	printf("Options:\n");
 	printf("  -h, --help       print this help and exit\n");
@@ -121,7 +121,7 @@ void show_usage(int exval)
 	printf("  -a, --altitude   new altitude in meters\n");
 	printf("  -k, --knots      new velocity in knots\n");
 	printf("  -d, --degrees    new heading in degrees\n");
-	printf("  -p, --pitch      new pitch angle in degrees\n");
+	printf("  -P, --pitch      new pitch angle in degrees\n");
 	printf("  -f, --follow     follow gps feed of this vm ip/name\n");
 	printf("  -n, --name       name for this this machine\n");
 	printf("  -s, --server	   wmasterd server address\n");
