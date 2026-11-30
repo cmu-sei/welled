@@ -12,7 +12,8 @@ check: $(TESTS)
 
 test_wmasterd: test_wmasterd.c $(SRC)/wmasterd.c minitest.h
 	$(CC) $(CFLAGS) $(DEFS) -w -Dmain=wmasterd_main -c -o wmasterd.o $(SRC)/wmasterd.c
-	$(CC) $(CFLAGS) $(DEFS) -o $@ $< wmasterd.o -lm -lpthread
+	$(CC) $(CFLAGS) $(DEFS) -c -o framing.o $(SRC)/framing.c
+	$(CC) $(CFLAGS) $(DEFS) -o $@ $< wmasterd.o framing.o -lm -lpthread
 
 test_welled: test_welled.c $(SRC)/welled.c $(SRC)/nodes.c minitest.h
 	$(CC) $(CFLAGS) $(DEFS) -w -Dmain=welled_main $(shell pkg-config --cflags libnl-3.0) -c -o welled.o $(SRC)/welled.c

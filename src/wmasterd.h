@@ -153,6 +153,10 @@ struct client {
 	int time;
 	/** GPS location data */
 	struct location loc;
+	/** stream transport: connection carrying this node's welled traffic, or -1 */
+	int welled_fd;
+	/** stream transport: connection carrying this node's gelled traffic, or -1 */
+	int gelled_fd;
 	/** Pointer to next node */
 	struct client *next;
 };
