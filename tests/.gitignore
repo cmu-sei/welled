@@ -3,3 +3,5 @@ test_wmasterd
 test_welled
 test_gelled
 test_framing
+test_stream_e2e
+wmasterd_bin
