@@ -136,7 +136,8 @@ welled:
 	mkdir -p $(OUTDIR)
 	$(CC) welled.c -c $(LDFLAGS) $(CFLAGS)
 	$(CC) nodes.c -c $(LDFLAGS) $(CFLAGS)
-	$(CC) -o $(OUTDIR)/welled welled.o nodes.o $(LDFLAGS) -lnl-route-3 -lm
+	$(CC) framing.c -c $(LDFLAGS) $(CFLAGS)
+	$(CC) -o $(OUTDIR)/welled welled.o nodes.o framing.o $(LDFLAGS) -lnl-route-3 -lm
 	mkdir -p ../dist/x86_64-Linux/
 	cp $(OUTDIR)/welled ../dist/x86_64-Linux/
 
@@ -144,7 +145,8 @@ welled-x86_64-Linux-vyos:
 	mkdir -p $(OUTDIR)
 	$(CC) welled.c -c $(LDFLAGS) $(CFLAGS) -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0
 	$(CC) nodes.c -c $(LDFLAGS) $(CFLAGS)
-	$(CC) -o $(OUTDIR)/welled welled.o nodes.o $(LDFLAGS) -lnl-route-3 -lm -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0
+	$(CC) framing.c -c $(LDFLAGS) $(CFLAGS)
+	$(CC) -o $(OUTDIR)/welled welled.o nodes.o framing.o $(LDFLAGS) -lnl-route-3 -lm -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0
 	mkdir -p ../dist/x86_64-Linux-vyos/
 	cp $(OUTDIR)/welled ../dist/x86_64-Linux-vyos/
 
@@ -152,25 +154,29 @@ welled-i486-openwrt-linux-uclibc:
 	mkdir -p $(OUTDIR)
 	$(CC) welled.c -c $(LDFLAGS) $(CFLAGS) -DAF_VSOCK=40 -D_OPENWRT
 	$(CC) nodes.c -c $(LDFLAGS) $(CFLAGS)
-	$(CC) -o $(OUTDIR)/welled welled.o nodes.o $(LDFLAGS) -lnl-route-3 -lm
+	$(CC) framing.c -c $(LDFLAGS) $(CFLAGS)
+	$(CC) -o $(OUTDIR)/welled welled.o nodes.o framing.o $(LDFLAGS) -lnl-route-3 -lm
 
 welled-i486-openwrt-linux-musl:
 	mkdir -p $(OUTDIR)
 	$(CC) welled.c -c $(LDFLAGS) $(CFLAGS) -DAF_VSOCK=40 -D_OPENWRT
 	$(CC) nodes.c -c $(LDFLAGS) $(CFLAGS)
-	$(CC) -o $(OUTDIR)/welled welled.o nodes.o $(LDFLAGS) -lnl-route-3 -lm
+	$(CC) framing.c -c $(LDFLAGS) $(CFLAGS)
+	$(CC) -o $(OUTDIR)/welled welled.o nodes.o framing.o $(LDFLAGS) -lnl-route-3 -lm
 
 welled-x86_64-openwrt-linux-uclibc:
 	mkdir -p $(OUTDIR)
 	$(CC) welled.c -c $(LDFLAGS) $(CFLAGS) -DAF_VSOCK=40 -D_OPENWRT
 	$(CC) nodes.c -c $(LDFLAGS) $(CFLAGS)
-	$(CC) -o $(OUTDIR)/welled welled.o nodes.o $(LDFLAGS) -lnl-route-3 -lm
+	$(CC) framing.c -c $(LDFLAGS) $(CFLAGS)
+	$(CC) -o $(OUTDIR)/welled welled.o nodes.o framing.o $(LDFLAGS) -lnl-route-3 -lm
 
 welled-x86_64-openwrt-linux-musl:
 	mkdir -p $(OUTDIR)
 	$(CC) welled.c -c $(LDFLAGS) $(CFLAGS) -DAF_VSOCK=40 -D_OPENWRT
 	$(CC) nodes.c -c $(LDFLAGS) $(CFLAGS)
-	$(CC) -o $(OUTDIR)/welled welled.o nodes.o $(LDFLAGS) -lnl-route-3 -lm
+	$(CC) framing.c -c $(LDFLAGS) $(CFLAGS)
+	$(CC) -o $(OUTDIR)/welled welled.o nodes.o framing.o $(LDFLAGS) -lnl-route-3 -lm
 
 # default is 64 bit
 gelled-gui:

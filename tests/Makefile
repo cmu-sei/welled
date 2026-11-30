@@ -18,7 +18,8 @@ test_wmasterd: test_wmasterd.c $(SRC)/wmasterd.c minitest.h
 test_welled: test_welled.c $(SRC)/welled.c $(SRC)/nodes.c minitest.h
 	$(CC) $(CFLAGS) $(DEFS) -w -Dmain=welled_main $(shell pkg-config --cflags libnl-3.0) -c -o welled.o $(SRC)/welled.c
 	$(CC) $(CFLAGS) $(DEFS) -w -c -o nodes.o $(SRC)/nodes.c $(shell pkg-config --cflags libnl-3.0)
-	$(CC) $(CFLAGS) $(DEFS) $(shell pkg-config --cflags libnl-3.0) -o $@ $< welled.o nodes.o $(NL) -lm -lpthread
+	$(CC) $(CFLAGS) $(DEFS) -c -o framing.o $(SRC)/framing.c
+	$(CC) $(CFLAGS) $(DEFS) $(shell pkg-config --cflags libnl-3.0) -o $@ $< welled.o nodes.o framing.o $(NL) -lm -lpthread
 
 test_gelled: test_gelled.c $(SRC)/gelled.c minitest.h
 	$(CC) $(CFLAGS) $(DEFS) -w -Dmain=gelled_main -c -o gelled.o $(SRC)/gelled.c
