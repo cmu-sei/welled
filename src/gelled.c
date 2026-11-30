@@ -36,6 +36,7 @@
 #include <signal.h>
 #include <sys/types.h>
 #include <string.h>
+#include <dirent.h>
 #ifdef _WIN32
   #ifndef _WIN32_WINNT
     #define _WIN32_WINNT 0x0501  /* Windows XP. */
@@ -74,12 +75,10 @@
 	#define VMADDR_CID_HOST 2
 #endif
 /** Port used to send data to wmasterd */
-#define SEND_PORT_G		1111
+#define WMASTERD_PORT		1111
 /** Port used to receive NMEA sentences from wmasterd */
-#define RECV_PORT_G		3333
-/** Buffer size for VMCI datagrams */
-#define VMCI_BUFF_LEN		4096
-/** Buffer size for UDP datagrams */
+#define WMASTERD_PORT_GELLED	3333
+/** Buffer size for datagrams */
 #define BUFF_LEN		4096
 /** Zoom level to use when requesting tiles from OSM server */
 #define ZOOM			18
@@ -94,6 +93,14 @@ typedef struct {
 	png_bytep *row_pointers;
 } png_data;
 
+/** address family for mockfd */
+int af;
+/** wmasterd port */
+int port;
+/** for wmasterd IP */
+struct in_addr wmasterd_address;
+/** whether to use vsock */
+int vsock;
 /** Whether to print verbose output */
 int verbose;
 /** Whether to break loop after signal */
@@ -103,31 +110,39 @@ int sockfd;
 /** FD for vmci receive */
 int myservfd;
 /** sockaddr_vm for vmci send */
-struct sockaddr_vm servaddr_vmci;
+struct sockaddr_vm servaddr_vm;
+/** sockaddr_vm for ipv4 send */
+struct sockaddr_in servaddr_in;
 /** sockaddr_vm for vmci receive */
-struct sockaddr_vm myservaddr_vmci;
+struct sockaddr_vm myservaddr_vm;
+/** sockaddr_vm for ipv4 receive */
+struct sockaddr_in myservaddr_in;
 /** server address for OSM tiles */
 char *mapserver;
+/** HTTP User-Agent for tile requests (OSM tile policy: must identify the application) */
+char *useragent = "gelled/" VERSION_STR " (welled Wi-Fi emulation)";
+/** device mask for write */
+char *dev_mask;
 /** device path for write */
-char *dev_path;
+char dev_path[256];
 /** for tracking our VMCI CID and sending in velocty change */
 int cid;
 /** whether our gps device needs to stay at sea */
-int sea;
+int water;
 /** whether our gps device needs to stay on land */
 int land;
 /** whether or not we want to check land or sea position */
 int check_position;
-/** current latitude */
-double lat;
-/** current longitude */
-double lon;
-/** current velocity */
-double velocity;
 /** thread ID for keepalive thread */
 pthread_t status_tid;
 /** for the desired log level */
 int loglevel;
+/** the radio id to receive location info from */
+int radio_id;
+/** netns of this process */
+long int mynetns;
+/** whether this process is inside a netns */
+int inside_netns;
 
 #ifdef _WIN32
 #ifndef HAVE_STRSEP
@@ -153,9 +168,9 @@ char *strsep(char **sp, char *sep)
 #endif
 
 /**
- *      @brief Prints the CLI help
- *      @param exval - exit code
- *      @return - void, calls exit()
+ *	@brief Prints the CLI help
+ *	@param exval - exit code
+ *	@return - void, calls exit()
  */
 void show_usage(int exval)
 {
@@ -164,19 +179,23 @@ void show_usage(int exval)
 
 	printf("gelled - gelled, GPS emulation link layer exchange daemon \n\n");
 
-	printf("Usage: gelled [-hVv] [-d<device>] [-m<url>] [-s|-l]\n\n");
+	printf("Usage: gelled [-hVv] [-r<radio_id>] [-d<device>] [-m<url>] [-w|-l]\n\n");
 
 	printf("Options:\n");
 	printf("  -h, --help		print this help and exit\n");
 	printf("  -V, --version		print version and exit\n");
 	printf("  -v, --verbose		verbose output\n");
+	printf("  -r, --radio		radio id\n");
 	printf("  -D, --debug		debug level for syslog\n");
 	printf("  -l, --land		gps should only travel on land\n");
-	printf("  -s, --sea		gps should only travel on water\n");
-	printf("  -d, --device		use this device as GPS\n");
-	printf("  -m, --mapserver	use this server for map tiles\n\n");
+	printf("  -w, --water		gps should only travel on water\n");
+	printf("  -d, --devicemask	serial device to write NMEA GPS data\n");
+	printf("  -s, --server		wmasterd server address\n");
+	printf("  -p, --port		wmasterd server port\n");
+	printf("  -m, --mapserver	use this server for map tiles\n");
+	printf("  -u, --useragent	HTTP User-Agent for tile requests\n\n");
 
-	printf("Copyright (C) 2016 Carnegie Mellon University\n\n");
+	printf("Copyright (C) 2015-2024 Carnegie Mellon University\n\n");
 	printf("License GPLv2: GNU GPL version 2 <http://gnu.org/licenses/gpl.html>\n");
 	printf("This is free software; you are free to change and redistribute it.\n");
 	printf("There is NO WARRANTY, to the extent permitted by law.\n\n");
@@ -200,20 +219,61 @@ void print_debug(int level, char *format, ...)
 	va_start(args, format);
 	vsprintf(buffer, format, args);
 	va_end(args);
-	#ifndef _WIN32
-	syslog(level, buffer);
-	#else
-	printf("gelled: %s\n", buffer);
-	#endif
+
+	char *lev;
+	switch(level) {
+		case 0:
+			lev = "emerg";
+			break;
+		case 1:
+			lev = "alert";
+			break;
+		case 2:
+			lev = "crit";
+			break;
+		case 3:
+			lev = "error";
+			break;
+		case 4:
+			lev = "warning";
+			break;
+		case 5:
+			lev = "notice";
+			break;
+		case 6:
+			lev = "info";
+			break;
+		case 7:
+			lev = "debug";
+			break;
+		default:
+			lev = "unknown";
+			break;
+	}
+
+#ifndef _WIN32
+	syslog(level, "%s: %s", lev, buffer);
+#endif
+	time_t now;
+	struct tm *mytime;
+	char timebuff[128];
+	time(&now);
+	mytime = gmtime(&now);
+
+	if (strftime(timebuff, sizeof(timebuff), "%Y-%m-%dT%H:%M:%SZ", mytime)) {
+		printf("%s - gelled: %8s: %s\n", timebuff, lev, buffer);
+	} else {
+		printf("gelled: %8s: %s\n", lev, buffer);
+	}
 }
 
 /**
- *      @brief Signal handler which causes program to exit
- *      @return void - calls exit()
+ *	@brief Signal handler which causes program to exit
+ *	@return void - calls exit()
  */
 void signal_handler(void)
 {
-	print_debug(LOG_INFO, "signal handler invoked\n");
+	print_debug(LOG_INFO, "signal handler invoked");
 
 	running = 0;
 }
@@ -241,26 +301,40 @@ int download_osm_tile(int x, int y, int zoom, char *filename)
 	if (curl) {
 		png_write = fopen(filename, "wb");
 		if (png_write == NULL) {
-			print_debug(LOG_ERR, "Error: failed to open %s for writing\n", filename);
+			print_debug(LOG_ERR, "failed to open %s for writing", filename);
 			return -1;
 		}
-		snprintf(url, 1024, "http://%s/%d/%d/%d.png",
-			mapserver, zoom, x, y);
 
-		print_debug(LOG_DEBUG, "downloading tile from %s\n", url);
+		if (strncmp("http", mapserver, 4) == 0) {
+			snprintf(url, 1024, "%s/%d/%d/%d.png",
+					mapserver, zoom, x, y);
+		} else {
+			snprintf(url, 1024, "http://%s/%d/%d/%d.png",
+					mapserver, zoom, x, y);
+		}
+
+		print_debug(LOG_DEBUG, "downloading tile from %s", url);
 
 		curl_easy_setopt(curl, CURLOPT_URL, url);
-		curl_easy_setopt(curl, CURLOPT_URL, url);
+		if (verbose) {
+			curl_easy_setopt(curl, CURLOPT_VERBOSE, 1);
+		}
 		curl_easy_setopt(curl, CURLOPT_WRITEDATA, png_write);
+		curl_easy_setopt(curl, CURLOPT_USERAGENT, useragent);
+		/* treat HTTP errors (403 blocked, 404) as failures, not as tile data */
+		curl_easy_setopt(curl, CURLOPT_FAILONERROR, 1L);
+		curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
 		res = curl_easy_perform(curl);
 		curl_easy_cleanup(curl);
 		fclose(png_write);
-		if (res) {
-			print_debug(LOG_ERR, "Error: curl failed to retrieve tile\n");
+		if (res != CURLE_OK) {
+			print_debug(LOG_ERR, "curl failed to retrieve tile: %s", curl_easy_strerror(res));
+			/* don't leave an empty/partial file that looks cached forever */
+			unlink(filename);
 			return -1;
 		}
 	} else {
-		print_debug(LOG_ERR, "Error: failed to initialize curl.\n");
+		print_debug(LOG_ERR, "failed to initialize curl");
 		return -1;
 	}
 
@@ -285,27 +359,27 @@ int read_png(png_data *pixels, char *filename)
 
 	png_read = fopen(filename, "r");
 	if (png_read == NULL) {
-		print_debug(LOG_ERR, "Error: failed to open %s for reading\n", filename);
+		print_debug(LOG_ERR, "failed to open %s for reading", filename);
 		return -1;
 	}
 
 	png = png_create_read_struct(PNG_LIBPNG_VER_STRING, NULL, NULL, NULL);
 	if (!png) {
-		print_debug(LOG_ERR, "Error: failed to create read struct for png\n");
+		print_debug(LOG_ERR, "failed to create read struct for png");
 		fclose(png_read);
 		return -1;
 	}
 
 	info = png_create_info_struct(png);
 	if (!info) {
-		print_debug(LOG_ERR, "Error: failed to create info struct for png\n");
+		print_debug(LOG_ERR, "failed to create info struct for png");
 		png_destroy_read_struct(&png, NULL, NULL);
 		fclose(png_read);
 		return -1;
 	}
 
 	if (setjmp(png_jmpbuf(png))) {
-		print_debug(LOG_ERR, "Error: a png function failed\n");
+		print_debug(LOG_ERR, "a png function failed");
 		png_destroy_read_struct(&png, &info, NULL);
 		fclose(png_read);
 		return -1;
@@ -372,61 +446,25 @@ int read_png(png_data *pixels, char *filename)
  */
 int land_or_sea_check_color(int red, int green, int blue)
 {
+	/*
+	 * Only water has a defined colour; everything else on the map (land,
+	 * roads, buildings, forest, parks, labels, borders) is not water.
+	 * OSM Carto water is #aad3df; #b5d0d0 is the older water colour.
+	 */
+	static const unsigned char water[][3] = {
+		{170, 211, 223},
+		{181, 208, 208},
+	};
+	size_t i;
 
-	if (red == 181 && green == 208 && blue == 208) {
-		/* sea, blue */
-		print_debug(LOG_DEBUG, "This tile is Sea\n");
-		return 1;
-	} else if (red == 181 && green == 253 && blue == 253) {
-		/* boundary, purple, shade 1 */
-		return -1;
-	} else if (red == 181 && green == 92 && blue == 162) {
-		/* boundary, purple, shade 2 */
-		return -1;
-	} else if (red == 181 && green == 213 && blue == 213) {
-		/* text */
-		return -1;
-	} else if (red == 181 && green == 174 && blue == 174) {
-		/* text */
-		return -1;
-	} else if (red == 181 && green == 105 && blue == 252) {
-		/* blue boundary */
-		return -1;
-	} else if (red == 181 && green == 122 && blue == 245) {
-		/* boundary */
-		return -1;
-	} else if (red == 181 && green == 110 && blue == 249) {
-		/* boundary */
-		return -1;
-	} else if (red == 181 && green == 157 && blue == 187) {
-		/* text */
-		return -1;
-	} else if (red == 181 && green == 104 && blue == 166) {
-		/* boundary? */
-		return -1;
-	} else if (red == 181 && green == 102 && blue == 253) {
-		/* boundary? */
-		return -1;
-	} else if (red == 197 && green == 216 && blue == 214) {
-		/* boundary with land? */
-		print_debug(LOG_DEBUG, "This tile is Land\n");
-		return 0;
-	} else if (red == 241 && green == 238 && blue == 232) {
-		/* boundary with land? */
-		print_debug(LOG_DEBUG, "This tile is Land\n");
-		return 0;
-	} else if (red == 181 && green == 238 && blue == 232) {
-		/* land */
-		print_debug(LOG_DEBUG, "This is tile is Land\n");
-		return 0;
-	} else if (red == 242 && green == 239 && blue == 233) {
-		/* land */
-		print_debug(LOG_DEBUG, "This tile is Land\n");
-		return 0;
+	for (i = 0; i < sizeof(water) / sizeof(water[0]); i++) {
+		if (red == water[i][0] && green == water[i][1] && blue == water[i][2]) {
+			print_debug(LOG_DEBUG, "This tile is water");
+			return 1;
+		}
 	}
-
-	print_debug(LOG_DEBUG, "Tile Red: %d, Green: %d, Blue: %d\n", red, green, blue);
-	return -1;
+	print_debug(LOG_DEBUG, "This tile is land (Red: %d, Green: %d, Blue: %d)", red, green, blue);
+	return 0;
 }
 
 
@@ -444,6 +482,11 @@ int check_if_sea(double lat, double lon)
 	int xtile, ytile, xpixel, ypixel, ret, i;
 	png_data pixels;
 	png_bytep px;
+	char pngfile[256];
+	char zoomdir[256];
+	char xdir[256];
+	struct stat statbuf;
+	char *cachedir = "/tmp/gelled";
 
 	x = ((lon + 180) / 360) * pow(2, ZOOM);
 	xtile = (int)floor(x);
@@ -453,30 +496,155 @@ int check_if_sea(double lat, double lon)
 	ytile = (int)floor(y);
 	ypixel = (int)floor((y - ytile) * 256);
 
-	/* TODO:
-	 * rework download_osm_tile and read_png to cache the
-	 * tiles locally and prevent multiple requests for the same tile
-	 */
-	if (download_osm_tile(xtile, ytile, ZOOM, "/tmp/map.png"))
-		return -1;
+	snprintf(pngfile, 255, "%s/%d/%d/%d.png", cachedir, ZOOM, xtile, ytile);
+	print_debug(LOG_DEBUG, "pngfile %s", pngfile);
 
-	if (read_png(&pixels, "/tmp/map.png"))
+#ifndef _WIN32
+	if (mkdir(cachedir, 0755) && errno != EEXIST) {
+		print_debug(LOG_ERR, "cannot create dir %s", cachedir);
 		return -1;
+	}
+
+	snprintf(zoomdir, 255, "%s/%d", cachedir, ZOOM);
+	if (mkdir(zoomdir, 0755) && errno != EEXIST) {
+		print_debug(LOG_ERR, "cannot create dir %s", zoomdir);
+		return -1;
+	}
+
+	snprintf(xdir, 255, "%s/%d/%d", cachedir, ZOOM, xtile);
+   	if (mkdir(xdir, 0755) && errno != EEXIST) {
+		print_debug(LOG_ERR, "cannot create dir %s", xdir);
+		return -1;
+	}
+#else
+	if (mkdir(cachedir) && errno != EEXIST) {
+		print_debug(LOG_ERR, "cannot create dir %s", cachedir);
+		return -1;
+	}
+
+	snprintf(zoomdir, 255, "%s/%d", cachedir, ZOOM);
+	if (mkdir(zoomdir) && errno != EEXIST) {
+		print_debug(LOG_ERR, "cannot create dir %s", zoomdir);
+		return -1;
+	}
+
+	snprintf(xdir, 255, "%s/%d/%d", cachedir, ZOOM, xtile);
+	if (mkdir(xdir) && errno != EEXIST) {
+		print_debug(LOG_ERR, "cannot create dir %s", xdir);
+		return -1;
+	}
+#endif
+
+	/* missing, not a regular file, or empty (failed earlier download) -> fetch */
+	if (stat(pngfile, &statbuf) != 0 || !S_ISREG(statbuf.st_mode) || statbuf.st_size == 0) {
+		if (download_osm_tile(xtile, ytile, ZOOM, pngfile)) {
+			print_debug(LOG_ERR, "could not download tile");
+			return -1;
+		}
+	} else {
+		print_debug(LOG_DEBUG, "file already in cache");
+	}
+
+	if (read_png(&pixels, pngfile)) {
+		print_debug(LOG_ERR, "could not open tile");
+		return -1;
+	}
 
 	/* Check pixel color */
 	px = &((pixels.row_pointers[ypixel])[xpixel * 4]);
 	ret = land_or_sea_check_color(px[0], px[1], px[2]);
 
-	for (i = 0; i < pixels.height; i++)
+	for (i = 0; i < pixels.height; i++) {
 		free(pixels.row_pointers[i]);
+	}
 
 	free(pixels.row_pointers);
 
 	return ret;
 }
 
+#ifndef _WIN32
 /**
- *      @brief Get data from RMC NMEA sentence
+ *	@brief stop movement if we crashed
+ *	sends velocity change of 0 to wmasterd
+ *	to be used when we move from land to sea or sea to land
+ *	this is basically gelled-ctrl
+ *	TODO: adjust altitude if we have a plane crash
+ */
+void send_stop(int radio)
+{
+	if (verbose) {
+		print_debug(LOG_INFO, "stopping the radio %d", radio);
+	}
+
+	pid_t pid;
+	struct stat buf_stat;
+	char *args[10];
+	char radio_str[6];
+	char port_str[6];
+	int index;
+
+	snprintf(radio_str, 5, "%d", radio);
+	snprintf(port_str, 5, "%d", port);
+
+	for (index = 0; index < 10; index++) {
+		args[index] = NULL;
+	}
+	index = 0;
+
+	args[0] = "gelled-ctrl";
+	args[1] = "-k";
+	args[2] = "0";
+	args[3] = "-r";
+	args[4] = (char *)&radio_str;
+	args[5] = "-P";
+	args[6] = (char *)&port_str;
+	index = 6;
+	if (!vsock) {
+		args[7] = "-s";
+		args[8] = inet_ntoa(wmasterd_address);
+		index = 8;
+	}
+	if (verbose) {
+		index++;
+		args[index] = "-v";
+	}
+
+	// TODO use popen for windows
+	/* fork */
+	pid = fork();
+
+	if (pid == -1) {
+		perror("fork");
+		print_debug(LOG_ERR, "could not fork");
+	} else if (pid == 0) {
+		/* child */
+		if (stat("/bin/gelled-ctrl", &buf_stat) == 0) {
+			/*
+			if (verbose) {
+				execl("/bin/gelled-ctrl", "gelled-ctrl",
+					"-v", "-k", "0", "-r", radio_str, NULL);
+			} else {
+				execl("/bin/gelled-ctrl", "gelled-ctrl",
+					"-k", "0", "-r", radio_str, NULL);
+			}
+			*/
+			execv("/bin/gelled-ctrl", args);
+		} else {
+			print_debug(LOG_ERR, "could not find gelled-ctrl");
+			_exit(EXIT_FAILURE);
+		}
+	} else {
+		/* parent - wait on child */
+		waitpid(pid, NULL, 0);
+	}
+
+	return;
+}
+#endif
+
+/**
+ *  @brief Get data from RMC NMEA sentence
  *	RMC is required minimum navigation data
  *	@param line - buffer containing GPRMC
  *	updates velocity, lat and lon
@@ -486,9 +654,12 @@ void process_rmc(char *line)
 {
 	int i;
 	char *token;
-	char temp[10];
 	char digits[4];
 	char minutes[9];
+	int ret;
+	double lat = 0;
+	double lon = 0;
+	double velocity = 0;
 
 	/* take bearing from rmc */
 	i = 0;
@@ -519,121 +690,150 @@ void process_rmc(char *line)
 		token = strsep(&line, ",");
 		i++;
 	}
-}
 
-#ifndef _WIN32
-/**
- *	@brief stop movement if we crashed
- *      sends velocity change of 0 to wmasterd
- *      to be used when we move from land to sea or sea to land
- *      this is basically gelled-ctrl
- *	TODO: adjust altitude if we have a plane crash
- */
-void send_stop(void)
-{
-	if (verbose) {
-		printf("stopping the vm\n");
-	}
-
-	pid_t pid;
-	struct stat buf_stat;
-
-	/* fork */
-	pid = fork();
-
-	if (pid == -1) {
-		perror("fork");
-	} else if (pid == 0) {
-		/* child */
-		if (stat("/bin/gelled-ctrl", &buf_stat) == 0) {
-			if (verbose) {
-				execl("/bin/gelled-ctrl", "gelled-ctrl",
-					"-v", "-k", "0", NULL);
-			} else {
-				execl("/bin/gelled-ctrl", "gelled-ctrl",
-					"-k", "0", NULL);
-			}
-		} else {
-			printf("couldnt find gelled-ctrl\n");
-			_exit(EXIT_FAILURE);
+	if (velocity != 0) {
+		if (verbose) {
+			printf("- velocity:  %f\n", velocity);
+			printf("- latitude:  %f\n", lat);
+			printf("- longitude: %f\n", lon);
 		}
-	} else {
-		/* parent - wait on child */
-		waitpid(pid, NULL, 0);
+		ret = check_if_sea(lat, lon);
+#ifndef _WIN32
+		if (ret < 0) {
+			print_debug(LOG_ERR, "check_if_sea failed");
+		} else if (land && (ret == 1)) {
+			print_debug(LOG_DEBUG, "hit water, stopping");
+			send_stop(radio_id);
+		} else if (water && (ret == 0)) {
+			print_debug(LOG_DEBUG, "hit land, stopping");
+			send_stop(radio_id);
+		}
+#endif
+	}
+}
+
+void send_notification(int radio_id, int netnsid, int cmd)
+{
+	if (!sockfd) {
+		print_debug(LOG_INFO, "socket %d not yet configured %d", sockfd);
+		return;
 	}
 
-	return;
+	if (radio_id < 0 || radio_id > 99) {
+		print_debug(LOG_ERR, "send_notification invalid radio %d", radio_id);
+		return;
+	}
+
+	int bytes;
+	int msg_len;
+	struct message_hdr hdr = {};
+
+	msg_len = sizeof(struct message_hdr);
+	memcpy(hdr.name, "welled", 6);
+	strncpy(hdr.version, (const char *)VERSION_STR, 8);
+	hdr.src_radio_id = radio_id;
+	hdr.len = sizeof(struct message_hdr);
+	hdr.netns = netnsid;
+	hdr.cmd = cmd;
+
+	if (vsock) {
+		bytes = sendto(sockfd, (void *)&hdr, msg_len, 0,
+				(struct sockaddr *)&servaddr_vm,
+				sizeof(struct sockaddr));
+	} else {
+		bytes = sendto(sockfd, (void *)&hdr, msg_len, 0,
+				(struct sockaddr *)&servaddr_in,
+				sizeof(struct sockaddr));
+	}
+		/* this should be 8 bytes */
+	if (bytes != msg_len) {
+		perror("sendto");
+		print_debug(LOG_ERR, "notification failed for radio %d", radio_id);
+	}
 }
-#endif
 
 /**
- *      @brief parse vmci data from wmastered.
- *      @return void
+ *	@brief parse vmci data from wmastered.
+ *	@return void
  */
 void recv_from_master(void)
 {
-	char buf[VMCI_BUFF_LEN];
-	struct sockaddr_vm cliaddr_vmci;
-	struct sockaddr_in cliaddr;
+	char buf[BUFF_LEN];
+	struct sockaddr_vm cliaddr_vm;
+	struct sockaddr_in cliaddr_in;
 	socklen_t addrlen;
 	struct timeval tv; /* timer to break us out of the recvfrom function */
 	int bytes;
-	char *srchost;
 	FILE *fp;
 	int ret;
 	struct stat buf_stat;
 
 	addrlen = sizeof(struct sockaddr);
-	memset(&cliaddr_vmci, 0, sizeof(cliaddr_vmci));
-	memset(&cliaddr, 0, sizeof(cliaddr));
-	memset(buf, 0, VMCI_BUFF_LEN);
+	memset(&cliaddr_vm, 0, sizeof(cliaddr_vm));
+	memset(&cliaddr_in, 0, sizeof(cliaddr_in));
+	memset(buf, 0, BUFF_LEN);
 
-	tv.tv_sec = 10;
+	tv.tv_sec = 1;
 	tv.tv_usec = 0;
-
-	#ifdef _WIN32
+#ifdef _WIN32
 	if (setsockopt(myservfd, SOL_SOCKET, SO_RCVTIMEO, (const char *) &tv,
 			sizeof(tv)) < 0) {
 		printf("setsockopt: %ld\n", WSAGetLastError());
 	}
-	#else
+#else
 	if (setsockopt(myservfd, SOL_SOCKET, SO_RCVTIMEO, &tv,
 			 sizeof(tv)) < 0) {
 		perror("setsockopt");
 		print_debug(LOG_ERR, "Error: could not set server socket timeout");
 	}
-	#endif
+#endif
 
 	/* receive packets from wmasterd */
-	bytes = recvfrom(myservfd, (char *)buf, VMCI_BUFF_LEN, 0,
-			(struct sockaddr *)&cliaddr_vmci, &addrlen);
-
+	if (vsock) {
+		bytes = recvfrom(myservfd, (char *)buf, BUFF_LEN, 0,
+				(struct sockaddr *)&cliaddr_vm, &addrlen);
+	} else {
+		bytes = recvfrom(myservfd, (char *)buf, BUFF_LEN, 0,
+				(struct sockaddr *)&cliaddr_in, &addrlen);
+	}
 	if (bytes < 0) {
 		if (verbose) {
-			#ifdef _WIN32
+#ifdef _WIN32
 			printf("setsockopt: %ld\n", WSAGetLastError());
-			#else
+#else
 			perror("recvfrom");
 			print_debug(LOG_ERR, "Error: recvfrom failed");
-			#endif
+#endif
 		}
 		goto out;
 	}
 
-	print_debug(LOG_INFO, "received %d bytes packet from src host: %u\n",
-			bytes, cliaddr_vmci.svm_cid);
+	struct message_hdr *hdr = (struct message_hdr *)buf;
+	char *nmea = buf + sizeof(struct message_hdr);
+	if (strncmp(hdr->name, "gelled", 6) == 0) {
+		print_debug(LOG_DEBUG, "gelled %s", hdr->version);
+	} else {
+		print_debug(LOG_ERR, "invalid message received");
+		goto out;
+	}
 
-	print_debug(LOG_DEBUG, "Received NMEA: '%s'\n", buf);
+	print_debug(LOG_INFO, "received %d bytes packet from wmasterd for radio: %3d",
+			bytes, hdr->dest_radio_id);
+
+	print_debug(LOG_DEBUG, "Received NMEA: '%s'", nmea);
 
 	/* write to device */
+	snprintf(dev_path, 256, "%s%d", dev_mask, hdr->dest_radio_id * 2);
 	if (stat(dev_path, &buf_stat) < 0) {
-		perror("stat");
 		print_debug(LOG_ERR, "Error: stat failed: %s does not exist",
 				dev_path);
 		goto out;
 	}
+	print_debug(LOG_DEBUG, "writing to device %s", dev_path);
 
-	#ifdef _WIN32
+#ifdef _WIN32
+	// TODO determine pattern that would be used
+	snprintf(dev_path, 256, "%s%d", dev_mask, hdr->dest_radio_id + 2);
 	fp = CreateFile(dev_path, GENERIC_WRITE, 0,
 		NULL, OPEN_EXISTING, 0, NULL);
 	if (!fp) {
@@ -652,7 +852,7 @@ void recv_from_master(void)
 	if (SetCommTimeouts(fp, &timeouts) == 0)
 		printf("WriteFile: %d\n", GetLastError());
 
-	if (WriteFile(fp, buf, bytes, NULL, &osWrite) == 0)
+	if (WriteFile(fp, nmea, bytes, NULL, &osWrite) == 0)
 		printf("WriteFile: %d\n", GetLastError());
 
 	if (WriteFile(fp, "\n", 1, NULL, &osWrite) == 0)
@@ -660,41 +860,28 @@ void recv_from_master(void)
 
 	CloseHandle(fp);
 
-	#else
+#else
 	fp = fopen(dev_path, "w");
 	if (!fp) {
 		perror("fopen");
+		print_debug(LOG_ERR, "could not open %s", dev_path);
 		goto out;
 	} else {
-		ret = fprintf(fp, "%s\n", buf);
+		ret = fprintf(fp, "%s\n", nmea);
 		if (ret == EOF) {
 			perror("fprintf");
-			print_debug(LOG_ERR, "Error: couldnt open %s\n", dev_path);
+			print_debug(LOG_ERR, "could not write to %s", dev_path);
 		}
 		fclose(fp);
 	}
-	#endif
+#endif
 
-	#ifndef _WIN32
+#ifndef _WIN32
 	/* check if we should stop moving based on land or sea */
-	if (check_position && strncmp(buf, "$GPRMC", 6) == 0) {
-		process_rmc(buf);
-		if (velocity != 0) {
-			if (verbose) {
-				printf("velocity: %f\n", velocity);
-			}
-			ret = check_if_sea(lat, lon);
-			if (ret < 0) {
-				print_debug(LOG_ERR,
-						"Error: check_if_sea failed\n");
-			} else if (land && ret) {
-				send_stop();
-			} else if (sea && !ret) {
-				send_stop();
-			}
-		}
+	if (check_position && (strncmp(nmea, "$GPRMC", 6) == 0)) {
+		process_rmc(nmea);
 	}
-	#endif
+#endif
 	/* TODO: check for crash if altitude < elevation */
 out:
 	if (verbose)
@@ -702,60 +889,89 @@ out:
 }
 
 /***
- *      @brief send status message to wmasterd at some interval
+ *	@brief send status message to wmasterd at some interval
  *	this is a heartbeat to let wmasterd know we are still since gelled
  *	rarely sends data back to wmasterd
- *      @return void
+ *	@return void
  */
 void *send_status(void *arg)
 {
-	/* send up notification to wmasterd */
-	char *msg;
 	int msg_len;
 	int bytes;
 
 	/* TODO: add debug detail to message. wmastered would require an
 	 * adjustment to the size check it performs. this info could be:
+	 *   number of interfaces
+	 *   interface mac addresses
+	 *   perm_addrs
+	 *   state of interfaces (monitor, up, down)
 	 */
-
-	msg_len = 2;
-	msg = malloc(msg_len);
-	memset(msg, 0, msg_len);
-	snprintf(msg, msg_len, "UP");
 
 	while (running) {
 
-		bytes = sendto(sockfd, msg, msg_len, 0,
-				(struct sockaddr *)&servaddr_vmci,
-				sizeof(struct sockaddr));
+		sleep(1);
 
-		/* this should be 8 bytes */
+		struct message_hdr hdr = {};
+		msg_len = sizeof(struct message_hdr);
+		memcpy(hdr.name, "gelled", 6);
+		strncpy(hdr.version, (const char *)VERSION_STR, 8);
+		hdr.src_radio_id = radio_id;
+		hdr.len = sizeof(struct message_hdr);
+		hdr.netns = mynetns;
+		hdr.cmd = WMASTERD_UPDATE;
+
+		if (vsock) {
+			bytes = sendto(sockfd, (void *)&hdr, msg_len, 0,
+					(struct sockaddr *)&servaddr_vm,
+					sizeof(struct sockaddr));
+		} else {
+			bytes = sendto(sockfd, (void *)&hdr, msg_len, 0,
+					(struct sockaddr *)&servaddr_in,
+					sizeof(struct sockaddr));
+		}
+
 		if (bytes != msg_len) {
 			perror("sendto");
-			print_debug(LOG_ERR, "Up notification failed");
-		} else {
-			print_debug(LOG_DEBUG, "Up notification sent to wmasterd\n");
+			print_debug(LOG_ERR, "up notification failed");
 		}
-		sleep(10);
+		sleep(9);
 	}
 
-	free(msg);
-
+	print_debug(LOG_DEBUG, "send_status returning");
 	return ((void *)0);
 }
 
+#ifndef _WIN32
 /**
- *      @brief main function
+ * 	\brief returns the netns of the current process
+*/
+int get_mynetns(void)
+{
+	char *nspath = "/proc/self/ns/net";
+	char *pathbuf = calloc(256, 1);
+	int len = readlink(nspath, pathbuf, 256);
+	if (len < 0) {
+		perror("readlink");
+		return -1;
+	}
+	if (sscanf(pathbuf, "net:[%ld]", &mynetns) < 0) {
+		perror("sscanf");
+		return -1;
+	}
+	free(pathbuf);
+	print_debug(LOG_DEBUG, "mynetns: %ld", mynetns);
+	return 0;
+}
+#endif
+
+/**
+ *	@brief main function
  */
 int main(int argc, char *argv[])
 {
-	int af;
 	int opt;
 	int ret;
 	int long_index;
-	char *msg;
-	int msg_len;
-	int bytes;
 	int err;
 	int ioctl_fd;
 
@@ -763,30 +979,38 @@ int main(int argc, char *argv[])
 	running = 1;
 	af = 0;
 	long_index = 0;
-	#ifdef _WIN32
-	dev_path = "COM2";
-	#else
-	dev_path = "/dev/ttyUSB0";
-	#endif
+#ifdef _WIN32
+	dev_mask = "COM"; // COM2
+#else
+	dev_mask = "/dev/ttyUSB"; // /dev/ttyUSB0
+#endif
 	mapserver = "127.0.0.1";
-	sea = 0;
+	water = 0;
 	land = 0;
 	err = 0;
 	ioctl_fd = 0;
 	loglevel = -1;
+	vsock = 1;
+	port = WMASTERD_PORT;
+	radio_id = 0;
 
 	static struct option long_options[] = {
-		{"help",	no_argument, 0, 'h'},
+		{"help",		no_argument, 0, 'h'},
 		{"version",     no_argument, 0, 'V'},
 		{"verbose",     no_argument, 0, 'v'},
-		{"debug",       required_argument, 0, 'D'},
-		{"device",	required_argument, 0, 'd'},
 		{"land",	no_argument, 0, 'l'},
-		{"sea",		no_argument, 0, 's'},
+		{"water",	no_argument, 0, 'w'},
+		//{"cid",	no_argument, 0, 'c'},
+		{"server",	required_argument, 0, 's'},
+		{"port",	required_argument, 0, 'p'},
+		{"radio",	required_argument, 0, 'r'},
 		{"mapserver",	required_argument, 0, 'm'},
+		{"useragent",	required_argument, 0, 'u'},
+		{"debug",		required_argument, 0, 'D'},
+		{"device",		required_argument, 0, 'd'}
 	};
 
-	while ((opt = getopt_long(argc, argv, "hVvlsm:d:D:", long_options,
+	while ((opt = getopt_long(argc, argv, "hVvlws:p:m:u:D:d:r:", long_options,
 			&long_index)) != -1) {
 		switch (opt) {
 		case 'h':
@@ -799,7 +1023,7 @@ int main(int argc, char *argv[])
 			_exit(EXIT_SUCCESS);
 			break;
 		case 'd':
-			dev_path = optarg;
+			dev_mask = optarg;
 			break;
 		case 'v':
 			verbose = 1;
@@ -808,14 +1032,33 @@ int main(int argc, char *argv[])
 			loglevel = atoi(optarg);
 			printf("gelled: syslog level set to %d\n", loglevel);
 			break;
-		case 's':
-			sea = 1;
+		case 'r':
+			radio_id = atoi(optarg);
+			break;
+		case 'w':
+			water = 1;
 			break;
 		case 'l':
 			land = 1;
 			break;
+		case 'u':
+			useragent = optarg;
+			break;
 		case 'm':
 			mapserver = optarg;
+			break;
+		case 's':
+			vsock = 0;
+			if (inet_pton(AF_INET, optarg, &wmasterd_address) == 0) {
+				printf("gelled: invalid ip address\n");
+				show_usage(EXIT_FAILURE);
+			}
+			break;
+		case 'p':
+			port = atoi(optarg);
+			if (port < 1 || port > 65535) {
+				show_usage(EXIT_FAILURE);
+			}
 			break;
 		case '?':
 			printf("Error - No such option: `%c'\n\n",
@@ -823,105 +1066,183 @@ int main(int argc, char *argv[])
 			show_usage(EXIT_FAILURE);
 			break;
 		}
-
 	}
+
 	if (optind < argc)
 		show_usage(EXIT_FAILURE);
 
-	#ifndef _WIN32
+	if (radio_id < 0 || radio_id > 99) {
+		printf("Error - radio must be 0-99\n");
+		show_usage(EXIT_FAILURE);
+	}
+
+#ifndef _WIN32
 	if (loglevel >= 0)
 		openlog("gelled", LOG_PID, LOG_USER);
-	#endif
+#endif
 
-	#ifdef _WIN32
-	/* old code for vmci_sockets.h */
-	af = VMCISock_GetAFValue();
-	cid = VMCISock_GetLocalCID();
-	printf("CID: %d\n", cid);
-	#else
-
-	/* new code for vm_sockets */
-	af = AF_VSOCK;
-	ioctl_fd = open("/dev/vsock", 0);
-	if (ioctl_fd < 0) {
-		perror("open");
-		print_debug(LOG_ERR, "could not open /dev/vsock\n");
-		_exit(EXIT_FAILURE);
-	}
-	err = ioctl(ioctl_fd, IOCTL_VM_SOCKETS_GET_LOCAL_CID, &cid);
-	if (err < 0) {
-		perror("ioctl: Cannot get local CID");
-		print_debug(LOG_ERR, "could not get local CID");
+	if (vsock) {
+#ifdef _WIN32
+		/* old code for vmci_sockets.h */
+		af = VMCISock_GetAFValue();
+		cid = VMCISock_GetLocalCID();
+		print_debug(LOG_INFO, "CID: %d", cid);
+#else
+		/* new code for vm_sockets */
+		af = AF_VSOCK;
+		ioctl_fd = open("/dev/vsock", 0);
+		if (ioctl_fd < 0) {
+			perror("open");
+			print_debug(LOG_ERR, "could not open /dev/vsock");
+			_exit(EXIT_FAILURE);
+		}
+		err = ioctl(ioctl_fd, IOCTL_VM_SOCKETS_GET_LOCAL_CID, &cid);
+		if (err < 0) {
+			perror("ioctl: Cannot get local CID");
+			print_debug(LOG_ERR, "could not get local CID");
+		} else {
+			print_debug(LOG_INFO, "CID: %u", cid);
+		}
+#endif
 	} else {
-		printf("CID: %u\n", cid);
+		af = AF_INET;
 	}
-	#endif
 
-	if (sea || land)
+	if (water || land) {
 		check_position = 1;
-	else
+	} else {
 		check_position = 0;
+	}
+
+	inside_netns = 0;
+
+#ifndef _WIN32
+	/* get my netns */
+	if (get_mynetns() < 0) {
+		mynetns = 0;
+	};
+
+	/* get all netns */
+	DIR *d;
+	struct dirent *file;
+	struct stat *statbuf;
+	d = opendir("/run/netns");
+	if (d) {
+		while ((file = readdir(d)) != NULL) {
+			if (strcmp(file->d_name, ".") == 0)
+				continue;
+			if (strcmp(file->d_name, "..") == 0)
+				continue;
+
+			statbuf = malloc(sizeof(struct stat));
+			if (!statbuf) {
+				perror("malloc");
+				exit(1);
+			}
+			int maxlen = strlen("/run/netns/") + strlen(file->d_name) + 1;
+			char *fullpath = malloc(maxlen);
+			if (!fullpath) {
+				perror("malloc");
+				exit(1);
+			}
+			snprintf(fullpath, maxlen, "/run/netns/%s", file->d_name);
+			int fd = open(fullpath, O_RDONLY);
+			if (fd < 0) {
+				perror("open");
+			}
+			if (fstat(fd, statbuf) < 0) {
+				perror("fstat");
+			}
+			long int inode = statbuf->st_ino;
+
+			if (inode == mynetns) {
+				inside_netns = 1;
+			} else {
+				print_debug(LOG_INFO, "found netns %ld present on system named: %s", inode, file->d_name);
+			}
+			close(fd);
+			free(statbuf);
+			free(fullpath);
+		}
+		closedir(d);
+	} else {
+		print_debug(LOG_ERR, "cannot open /run/netns");
+	}
+#endif
+
+	if (inside_netns) {
+		print_debug(LOG_INFO, "running inside netns %ld", mynetns);
+	} else {
+		print_debug(LOG_INFO, "not runnning inside netns");
+	}
 
 	/* Handle signals */
-	signal(SIGINT, (void *)signal_handler);
-	signal(SIGTERM, (void *)signal_handler);
-	signal(SIGQUIT, (void *)signal_handler);
+	//signal(SIGINT, (void *)signal_handler);
+	//signal(SIGTERM, (void *)signal_handler);
+	//signal(SIGQUIT, (void *)signal_handler);
 	signal(SIGHUP, SIG_IGN);
+	signal(SIGPIPE, SIG_IGN);
 
 	#ifdef _WIN32
 	WSAStartup(MAKEWORD(1,1), &wsa_data);
 	#endif
 
-	/* setup vmci client socket */
-	sockfd = socket(af, SOCK_DGRAM, 0);
-	/* we can initalize this struct because it never changes */
-	memset(&servaddr_vmci, 0, sizeof(servaddr_vmci));
-	servaddr_vmci.svm_cid = VMADDR_CID_HOST;
-	servaddr_vmci.svm_port = SEND_PORT_G;
-	servaddr_vmci.svm_family = af;
+	/* setup wmasterd details */
+	memset(&servaddr_vm, 0, sizeof(servaddr_vm));
+	servaddr_vm.svm_cid = VMADDR_CID_HOST;
+	servaddr_vm.svm_port = htons(port);
+	servaddr_vm.svm_family = af;
+
+	memset(&servaddr_in, 0, sizeof(servaddr_in));
+	servaddr_in.sin_addr = wmasterd_address;
+	servaddr_in.sin_port = htons(port);
+	servaddr_in.sin_family = AF_INET;
+
+	/* setup socket to send data */
+	if (vsock) {
+		sockfd = socket(af, SOCK_DGRAM, 0);
+	} else {
+		sockfd = socket(af, SOCK_DGRAM, IPPROTO_UDP);
+	}
 	if (sockfd < 0) {
 		perror("socket");
-		print_debug(LOG_ERR, "failed to bind client socket");
 		_exit(EXIT_FAILURE);
 	}
 
-	/* create vmci server socket */
-	myservfd = socket(af, SOCK_DGRAM, 0);
+	/* create server socket to receive data */
+	if (vsock) {
+		myservfd = socket(af, SOCK_DGRAM, 0);
+	} else {
+		myservfd = socket(af, SOCK_DGRAM, IPPROTO_UDP);
+	}
 
 	/* we can initalize this struct because it never changes */
-	memset(&myservaddr_vmci, 0, sizeof(myservaddr_vmci));
-	myservaddr_vmci.svm_cid = VMADDR_CID_ANY;
-	myservaddr_vmci.svm_port = RECV_PORT_G;
-	myservaddr_vmci.svm_family = af;
-	ret = bind(myservfd, (struct sockaddr *)&myservaddr_vmci,
-		sizeof(struct sockaddr));
+	memset(&myservaddr_vm, 0, sizeof(myservaddr_vm));
+	myservaddr_vm.svm_cid = VMADDR_CID_ANY;
+	myservaddr_vm.svm_port = htons(WMASTERD_PORT_GELLED);
+	myservaddr_vm.svm_family = af;
 
+	memset(&myservaddr_in, 0, sizeof(myservaddr_vm));
+	myservaddr_in.sin_addr.s_addr = INADDR_ANY;
+	myservaddr_in.sin_port = htons(WMASTERD_PORT_GELLED);
+	myservaddr_in.sin_family = AF_INET;
+
+	if (vsock) {
+		ret = bind(myservfd, (struct sockaddr *)&myservaddr_vm,
+				sizeof(struct sockaddr));
+	} else {
+		ret = bind(myservfd, (struct sockaddr *)&myservaddr_in,
+				sizeof(struct sockaddr));
+	}
 	if (ret < 0) {
 		perror("bind");
 		close(sockfd);
-		print_debug(LOG_ERR, "failed to bind server socket");
+		close(myservfd);
 		_exit(EXIT_FAILURE);
 	}
 
 	/* send up notification to wmasterd */
-	msg_len = 2;
-	msg = malloc(msg_len);
-	memset(msg, 0, msg_len);
-	snprintf(msg, msg_len, "UP");
-
-	bytes = sendto(sockfd, msg, msg_len, 0,
-			(struct sockaddr *)&servaddr_vmci,
-			sizeof(struct sockaddr));
-
-	free(msg);
-
-	/* this should be 2 bytes */
-	if (bytes != msg_len) {
-		perror("sendto");
-		print_debug(LOG_ERR, "Up notification failed");
-	} else {
-		print_debug(LOG_DEBUG, "Up notification sent to wmasterd\n");
-	}
+	send_notification(radio_id, mynetns, WMASTERD_ADD);
 
 	if (verbose)
 		printf("################################################################################\n");
@@ -941,23 +1262,22 @@ int main(int argc, char *argv[])
 
 	/* code below here executes after signal */
 
-	print_debug(LOG_DEBUG, "Shutting down...\n");
+	print_debug(LOG_DEBUG, "Shutting down...");
 
 	pthread_cancel(status_tid);
 
 	pthread_join(status_tid, NULL);
 
-	print_debug(LOG_DEBUG, "Threads have been cancelled\n");
+	print_debug(LOG_DEBUG, "Threads have been cancelled");
 
 	close(sockfd);
 	close(myservfd);
 
-	print_debug(LOG_DEBUG, "Sockets have been closed\n");
+	print_debug(LOG_DEBUG, "Sockets have been closed");
 
-	print_debug(LOG_DEBUG, "Memory has been cleared\n");
+	print_debug(LOG_DEBUG, "Memory has been cleared");
 
 	print_debug(LOG_NOTICE, "Exiting");
 
 	_exit(EXIT_SUCCESS);
 }
-

@@ -28,8 +28,12 @@
 #
 # 	DM17-0952
 
-VERSION_STR="\"2.4.5\""
-VERSION=2.4.5
+VERSION_STR="\"2.5.0\""
+VERSION=2.5.0
+
+RELEASEDATE=$(shell date -u +%FT%T.000000%:z)
+TIMESTAMP=$(shell date -u +%FT%T.000000)
+DATE=$(shell date +%s)
 
 # check whether we are cross compiling for openwrt
 ifdef CROSS
@@ -41,22 +45,17 @@ MAN := ../man
 endif
 
 # define the compile and linker for each target
-wmasterd-i686-w64-mingw32: CC=i686-w64-mingw32-gcc
-wmasterd-i686-w64-mingw32: LD=i686-w64-mingw32-ld
 wmasterd-x86_64-w64-mingw32: CC=x86_64-w64-mingw32-gcc
 wmasterd-x86_64-w64-mingw32: LD=x86_64-w64-mingw32-ld
-gelled-i686-w64-mingw32: CC=i686-w64-mingw32-gcc
-gelled-i686-w64-mingw32: LD=i686-w64-mingw32-ld
 gelled-x86_64-w64-mingw32: CC=x86_64-w64-mingw32-gcc
 gelled-x86_64-w64-mingw32: LD=x86_64-w64-mingw32-ld
-gelled-ctrl-i686-w64-mingw32: CC=i686-w64-mingw32-gcc
-gelled-ctrl-i686-w64-mingw32: LD=i686-w64-mingw32-ld
 gelled-ctrl-x86_64-w64-mingw32: CC=x86_64-w64-mingw32-gcc
 gelled-ctrl-x86_64-w64-mingw32: LD=x86_64-w64-mingw32-ld
+#gelled-gui-x86_64-w64-mingw32: CC=x86_64-w64-mingw32-gcc
+#gelled-gui-x86_64-w64-mingw32: LD=x86_64-w64-mingw32-ld
 rpm-x86_64-Linux: ARCH=x86_64
-rpm-i386-Linux: ARCH=i386
-debian-x86_64-Linux: ARCH=amd64
-debian-i386-Linux: ARCH=i386
+welled-debian-x86_64-Linux: ARCH=amd64
+wmasterd-debian-x86_64-Linux: ARCH=amd64
 
 # on kali, install:
 # libnl-genl-3-dev libnl-3-dev libnl-genl-3 libnl-route-3-dev
@@ -112,20 +111,16 @@ LDFLAGS += -lpthread
 # does not include openwrt
 all: esx linux windows vyos offline-bundle
 
-linux: x86_64-Linux #i386-Linux
-
-i386-Linux: welled-i386-Linux gelled-i386-Linux gelled-ctrl-i386-Linux wmasterd-i386-Linux
+linux: x86_64-Linux
 
 x86_64-Linux: welled gelled gelled-ctrl wmasterd
 
 # vyos 1.1.7 differs due to older libc version
 x86_64-Linux-vyos: welled-x86_64-Linux-vyos gelled-ctrl-x86_64-Linux-vyos
 
-windows: i686-w64-mingw32 x86_64-w64-mingw32
+windows:  x86_64-w64-mingw32
 
-i686-w64-mingw32: gelled-i686-w64-mingw32 gelled-ctrl-i686-w64-mingw32 wmasterd-i686-w64-mingw32
-
-x86_64-w64-mingw32: gelled-x86_64-w64-mingw32 gelled-ctrl-x86_64-w64-mingw32 wmasterd-x86_64-w64-mingw32
+x86_64-w64-mingw32: gelled-x86_64-w64-mingw32 gelled-ctrl-x86_64-w64-mingw32 wmasterd-x86_64-w64-mingw32 #gelled-gui-x86_64-w64-mingw32
 
 # called from the openwrt build system
 openwrt: welled-$(CROSS:-=) gelled-ctrl-$(CROSS:-=)
@@ -153,20 +148,6 @@ welled-x86_64-Linux-vyos:
 	test -d ../dist/x86_64-Linux-vyos || mkdir ../dist/x86_64-Linux-vyos/
 	cp $(OUTDIR)/welled ../dist/x86_64-Linux-vyos/
 
-welled-i386-Linux:
-	test -d $(OUTDIR) || mkdir $(OUTDIR)
-	$(CC) welled.c -c $(LDFLAGS) -m32 $(CFLAGS)
-	$(CC) nodes.c -c $(LDFLAGS) -m32 $(CFLAGS)
-	$(CC) -o $(OUTDIR)/welled welled.o nodes.o $(LDFLAGS) -lnl-route-3 -lm -m32
-	test -d ../dist/i386-Linux/ || mkdir ../dist/i386-Linux/
-	cp $(OUTDIR)/welled ../dist/i386-Linux/
-
-welled-x86_64-openwrt-linux-uclibc:
-	test -d $(OUTDIR) || mkdir $(OUTDIR)
-	$(CC) welled.c -c $(LDFLAGS) $(CFLAGS) -DAF_VSOCK=40 -D_OPENWRT
-	$(CC) nodes.c -c $(LDFLAGS) $(CFLAGS)
-	$(CC) -o $(OUTDIR)/welled welled.o nodes.o $(LDFLAGS) -lnl-route-3 -lm
-
 welled-i486-openwrt-linux-uclibc:
 	test -d $(OUTDIR) || mkdir $(OUTDIR)
 	$(CC) welled.c -c $(LDFLAGS) $(CFLAGS) -DAF_VSOCK=40 -D_OPENWRT
@@ -174,6 +155,12 @@ welled-i486-openwrt-linux-uclibc:
 	$(CC) -o $(OUTDIR)/welled welled.o nodes.o $(LDFLAGS) -lnl-route-3 -lm
 
 welled-i486-openwrt-linux-musl:
+	test -d $(OUTDIR) || mkdir $(OUTDIR)
+	$(CC) welled.c -c $(LDFLAGS) $(CFLAGS) -DAF_VSOCK=40 -D_OPENWRT
+	$(CC) nodes.c -c $(LDFLAGS) $(CFLAGS)
+	$(CC) -o $(OUTDIR)/welled welled.o nodes.o $(LDFLAGS) -lnl-route-3 -lm
+
+welled-x86_64-openwrt-linux-uclibc:
 	test -d $(OUTDIR) || mkdir $(OUTDIR)
 	$(CC) welled.c -c $(LDFLAGS) $(CFLAGS) -DAF_VSOCK=40 -D_OPENWRT
 	$(CC) nodes.c -c $(LDFLAGS) $(CFLAGS)
@@ -188,10 +175,15 @@ welled-x86_64-openwrt-linux-musl:
 # default is 64 bit
 gelled-gui:
 	test -d $(OUTDIR) || mkdir $(OUTDIR)
-	$(CC) -o $(OUTDIR)/$@ $@.c $(CFLAGS) `pkg-config --cflags --libs osmgpsmap-1.0 gtk+-3.0` -lpthread -lm -lgps
+	$(CC) -o $(OUTDIR)/$@ $@.c $(CFLAGS) -DVERSION_STR=$(VERSION_STR) `pkg-config --cflags --libs osmgpsmap-1.0 gtk+-3.0` -lpthread -lm -lgps
 	test -d ../dist/x86_64-Linux || mkdir ../dist/x86_64-Linux
 	cp $(OUTDIR)/gelled-gui ../dist/x86_64-Linux/
 
+#gelled-gui-x86_64-w64-mingw32:
+#	test -d $(OUTDIR) || mkdir $(OUTDIR)
+#	$(CC) -o $(OUTDIR)/$@ gelled-gui.c $(CFLAGS) -DVERSION_STR=$(VERSION_STR) -L/usr/x86_64-w64-mingw32/sys-root/mingw/lib -g -D_POSIX -static -lgtk+-3.0 -lpthread -lm -lgps
+#	test -d ../dist/x86_64-Linux || mkdir ../dist/x86_64-Linux
+#	cp $(OUTDIR)/$@.exe ../dist/x86_64-Linux/
 
 # default is 64 bit
 gelled-ctrl:
@@ -206,16 +198,6 @@ gelled-ctrl-x86_64-Linux-vyos:
 	test -d ../dist/x86_64-Linux || mkdir ../dist/x86_64-Linux
 	cp $(OUTDIR)/gelled-ctrl ../dist/x86_64-Linux/
 
-gelled-ctrl-i386-Linux:
-	test -d $(OUTDIR) || mkdir $(OUTDIR)
-	$(CC) -o $(OUTDIR)/gelled-ctrl gelled-ctrl.c -DVERSION_STR=$(VERSION_STR) -I/usr/include/glib-2.0 -I/usr/lib/glib-2.0/include -lglib-2.0 -m32
-	test -d ../dist/i386-Linux || mkdir ../dist/i386-Linux
-	cp $(OUTDIR)/gelled-ctrl ../dist/i386-Linux/
-
-gelled-ctrl-x86_64-openwrt-linux-uclibc:
-	test -d $(OUTDIR) || mkdir $(OUTDIR)
-	$(CC) -o $(OUTDIR)/gelled-ctrl gelled-ctrl.c -DVERSION_STR=$(VERSION_STR) `pkg-config --cflags --libs glib-2.0`
-
 gelled-ctrl-i486-openwrt-linux-uclibc:
 	test -d $(OUTDIR) || mkdir $(OUTDIR)
 	$(CC) -o $(OUTDIR)/gelled-ctrl gelled-ctrl.c -DVERSION_STR=$(VERSION_STR) `pkg-config --cflags --libs glib-2.0`
@@ -224,19 +206,18 @@ gelled-ctrl-i486-openwrt-linux-musl:
 	test -d $(OUTDIR) || mkdir $(OUTDIR)
 	$(CC) -o $(OUTDIR)/gelled-ctrl gelled-ctrl.c -DVERSION_STR=$(VERSION_STR) `pkg-config --cflags --libs glib-2.0`
 
+gelled-ctrl-x86_64-openwrt-linux-uclibc:
+	test -d $(OUTDIR) || mkdir $(OUTDIR)
+	$(CC) -o $(OUTDIR)/gelled-ctrl gelled-ctrl.c -DVERSION_STR=$(VERSION_STR) `pkg-config --cflags --libs glib-2.0`
+
 gelled-ctrl-x86_64-openwrt-linux-musl:
 	test -d $(OUTDIR) || mkdir $(OUTDIR)
 	$(CC) -o $(OUTDIR)/gelled-ctrl gelled-ctrl.c -DVERSION_STR=$(VERSION_STR) `pkg-config --cflags --libs glib-2.0`
 
-gelled-ctrl-i686-w64-mingw32:
-	$(CC) -o $(OUTDIR)/$@ gelled-ctrl.c -lws2_32 -DVERSION_STR=$(VERSION_STR) -g -D_POSIX -static -I/usr/i686-w64-mingw32/sys-root/mingw/include/glib-2.0/ -I/usr/i686-w64-mingw32/sys-root/mingw/lib/glib-2.0/include/ -lglib-2.0 /usr/i686-w64-mingw32/sys-root/mingw/lib/libws2_32.a -lintl -lole32 -lwinmm
-	test -d ../dist/i686-w64-mingw32/ || mkdir ../dist/i686-w64-mingw32/
-	cp $(OUTDIR)/gelled-ctrl-i686-w64-mingw32 ../dist/i686-w64-mingw32/
-
 gelled-ctrl-x86_64-w64-mingw32:
-	$(CC) -o $(OUTDIR)/$@ gelled-ctrl.c -I/usr/x86_64-w64-mingw32/sys-root/mingw/lib/glib-2.0/include/ -I/usr/x86_64-w64-mingw32/sys-root/mingw/include/glib-2.0/ -I/usr/x86_64-w64-mingw32/sys-root/mingw/include/glib-2.0/glib/ -lws2_32 -DVERSION_STR=$(VERSION_STR) -g -D_POSIX -static -lglib-2.0 /usr/x86_64-w64-mingw32/sys-root/mingw/lib/libws2_32.a -lintl -lole32 -lwinmm
+	$(CC) -o $(OUTDIR)/$@ gelled-ctrl.c -I/usr/x86_64-w64-mingw32/sys-root/mingw/include/glib-2.0/include -I/usr/x86_64-w64-mingw32/sys-root/mingw/include/glib-2.0 -I/usr/x86_64-w64-mingw32/sys-root/mingw/lib/glib-2.0/include/ -DVERSION_STR=$(VERSION_STR) -L/usr/x86_64-w64-mingw32/sys-root/mingw/lib -g -D_POSIX -static -lglib-2.0 -lole32 -lwinmm -lintl -fstack-protector -lws2_32 -luuid
 	test -d ../dist/x86_64-w64-mingw32/ || mkdir ../dist/x86_64-w64-mingw32/
-	cp $(OUTDIR)/gelled-ctrl-x86_64-w64-mingw32 ../dist/x86_64-w64-mingw32/
+	cp $(OUTDIR)/$@.exe ../dist/x86_64-w64-mingw32/
 
 # default is 64 bit
 gelled:
@@ -245,21 +226,10 @@ gelled:
 	test -d ../dist/x86_64-Linux || mkdir ../dist/x86_64-Linux
 	cp $(OUTDIR)/gelled ../dist/x86_64-Linux/
 
-gelled-i386-Linux:
-	test -d $(OUTDIR) || mkdir $(OUTDIR)
-	$(CC) -o $(OUTDIR)/gelled gelled.c -DVERSION_STR=$(VERSION_STR) -lpthread -lm -lpng -lcurl -m32
-	test -d ../dist/i386-Linux || mkdir ../dist/i386-Linux
-	cp $(OUTDIR)/gelled ../dist/i386-Linux/
-
 gelled-x86_64-w64-mingw32:
-	$(CC) -o $(OUTDIR)/$@ gelled.c -DVERSION_STR=$(VERSION_STR) -g -D_POSIX -DCURL_STATICLIB -static -lm -lpng -lcurl -lz -lssl -lcrypto -lgdi32 -lssh2 -lwldap32 -lidn -liconv -lintl /usr/x86_64-w64-mingw32/sys-root/mingw/lib/libws2_32.a
+	$(CC) -o $(OUTDIR)/$@ gelled.c -DVERSION_STR=$(VERSION_STR) -g -D_POSIX -DCURL_STATICLIB -static -lm -lpng -lcurl -lz -lssl -lcrypto -lgdi32 -lssh2 -lwldap32 -lidn -liconv -lws2_32 -fstack-protector -lidn2 -lcrypt32 -lbcrypt -lmincore
 	test -d ../dist/x86_64-w64-mingw32/ || mkdir ../dist/x86_64-w64-mingw32/
-	cp $(OUTDIR)/gelled-x86_64-w64-mingw32 ../dist/x86_64-w64-mingw32/
-
-gelled-i686-w64-mingw32:
-	$(CC) -o $(OUTDIR)/$@ gelled.c -DVERSION_STR=$(VERSION_STR) -g -D_POSIX -DCURL_STATICLIB -static -lm -lpng -lcurl -lz -lssl -lcrypto -lgdi32 -lssh2 -lwldap32 -lidn -liconv -lintl /usr/i686-w64-mingw32/sys-root/mingw/lib/libws2_32.a
-	test -d ../dist/i686-w64-mingw32/ || mkdir ../dist/i686-w64-mingw32/
-	cp $(OUTDIR)/gelled-i686-w64-mingw32 ../dist/i686-w64-mingw32/
+	cp $(OUTDIR)/$@.exe ../dist/x86_64-w64-mingw32/
 
 # default is 64 bit
 wmasterd:
@@ -271,25 +241,14 @@ wmasterd:
 # differs because of older libc version
 wmasterd-esx:
 	test -d $(OUTDIR) || mkdir $(OUTDIR)
-	$(CC) -o $(OUTDIR)/wmasterd wmasterd.c $(CFLAGS) -D_ESX -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -lm -lpthread
+	$(CC) -o $(OUTDIR)/$@ wmasterd.c $(CFLAGS) -D_ESX -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -lm -lpthread
 	test -d ../dist/esx || mkdir ../dist/esx
-	cp $(OUTDIR)/wmasterd ../dist/esx/
-
-wmasterd-i386-Linux:
-	test -d $(OUTDIR) || mkdir $(OUTDIR)
-	$(CC) -o $(OUTDIR)/wmasterd wmasterd.c $(CFLAGS) -lm -lpthread -m32
-	test -d ../dist/i386-Linux || mkdir ../dist/i386-Linux
-	cp $(OUTDIR)/wmasterd ../dist/i386-Linux/
+	cp $(OUTDIR)/$@ ../dist/esx/wmasterd
 
 wmasterd-x86_64-w64-mingw32:
-	$(CC) -o $(OUTDIR)/wmasterd-x86_64-w64-mingw32 wmasterd.c windows_error.c -L/usr/lib/gcc/x86_64-w64-mingw32/4.9-posix/ -lws2_32 -DVERSION_STR=$(VERSION_STR) -g -D_POSIX -lpthread -static
+	$(CC) -o $(OUTDIR)/$@ wmasterd.c windows_error.c -DVERSION_STR=$(VERSION_STR) -g -D_POSIX -static -lpthread -lws2_32
 	test -d ../dist/x86_64-w64-mingw32/ || mkdir ../dist/x86_64-w64-mingw32/
 	cp $(OUTDIR)/wmasterd-x86_64-w64-mingw32* ../dist/x86_64-w64-mingw32/
-
-wmasterd-i686-w64-mingw32:
-	$(CC) -o $(OUTDIR)/wmasterd-i686-w64-mingw32 wmasterd.c windows_error.c -L/usr/lib/gcc/i686-w64-mingw32/4.9-posix/ -lws2_32 -DVERSION_STR=$(VERSION_STR) -g -D_POSIX -lpthread -static
-	test -d ../dist/i686-w64-mingw32/ || mkdir ../dist/i686-w64-mingw32/
-	cp $(OUTDIR)/wmasterd-i686-w64-mingw32* ../dist/i686-w64-mingw32/
 
 clean:
 	rm -f *.o $(OUTDIR)/* welled-*.deb ../wmasterd.tgz
@@ -302,67 +261,8 @@ zip: clean
 	rm ../../welled_$(VERSION)_src.zip
 	cd ../..; zip --exclude=welled/.git/* --exclude=welled/dist/* --exclude=welled/drivers/* -r welled_$(VERSION)_src.zip welled/; cd -
 
-# package esx for easier installation
-esx: wmasterd-esx
-	cd ..; tar --owner=0 --group=0 -czvf wmasterd.tgz bin/wmasterd etc/; cd -
-	cp ../scripts/install-wmasterd-esx.sh ../install-wmasterd-esx.sh
-	tar --exclude=.git -cjvf ../../wmasterd_$(VERSION)_esx.tar.bz2 ../wmasterd.tgz ../install-wmasterd-esx.sh
-	rm ../install-wmasterd-esx.sh
-	test -d ../dist/esx || mkdir ../dist/esx
-	cp ../../wmasterd_$(VERSION)_esx.tar.bz2 ../dist/esx/
-	rm ../wmasterd.tgz
-
-vib0: wmasterd-esx
-	mkdir -p ../usr/lib/vmware/wmasterd/bin/
-	cp ../bin/wmasterd ../usr/lib/vmware/wmasterd/bin/wmasterd
-	chmod 775 ../usr/lib/vmware/wmasterd/bin/wmasterd
-	cd ..; tar --owner=0 --group=0 -cvf stage.vtar usr/ etc/; cd -
-	cd ..; gzip -c stage.vtar > wmasterd; cd -
-
-#TODO release-date needed by ./descriptor.xml and ./vibs/wmasterd-$(VERSION)-$(DATE).xml
-vib: RELEASEDATE=$(shell date -u +%FT%T.000000%:z)
-vib: vib0
-	test -d VIB/ || rm -rf VIB/
-	cp -pr ../VIB .
-	mkdir -p VIB/vib20/wmasterd/
-	cp ../metadata/descriptor.tmp ../descriptor.xml
-	sed -i "s/VERSION/$(VERSION)/g" ../descriptor.xml
-	sed -i "s/SIZE/$(shell stat --format %s ../stage.vtar)/" ../descriptor.xml
-	sed -i "s/SHA256/$(shell sha256sum ../wmasterd | cut -f 1 -d ' ')/" ../descriptor.xml
-	sed -i "s/SHA1/$(shell sha1sum ../stage.vtar | cut -f 1 -d ' ')/" ../descriptor.xml
-	sed -i "s/RELEASEDATE/$(RELEASEDATE)/" ../descriptor.xml
-	cd ..; ar r CMU_bootbank_wmasterd_$(VERSION).vib descriptor.xml sig.pkcs7 wmasterd; cd -
-	cp ../CMU_bootbank_wmasterd_$(VERSION).vib ../../
-	cp ../CMU_bootbank_wmasterd_$(VERSION).vib ../dist/esx/
-	mv ../CMU_bootbank_wmasterd_$(VERSION).vib VIB/vib20/wmasterd/
-	rm ../descriptor.xml
-	cp ../metadata/vibs/wmasterd.xml ../metadata/vibs/wmasterd.tmp
-	sed -i "s/RELEASEDATE/$(RELEASEDATE)/" ../metadata/vibs/wmasterd.tmp
-
-
-offline-bundle: RELEASEDATE=$(shell date -u +%FT%T.000000%:z)
-offline-bundle: DATE=$(shell date +%s)
-offline-bundle: vib
-	cp ../metadata/bulletins/wmasterd.xml ../metadata/bulletins/wmasterd-$(VERSION).xml
-	sed -i "s/VERSION/$(VERSION)/g" ../metadata/bulletins/wmasterd-$(VERSION).xml
-	sed -i "s/RELEASEDATE/$(RELEASEDATE)/" ../metadata/bulletins/wmasterd-$(VERSION).xml
-	mv ../metadata/vibs/wmasterd.tmp ../metadata/vibs/wmasterd-$(VERSION)-$(DATE).xml
-	sed -i "s/VERSION/$(VERSION)/g" ../metadata/vibs/wmasterd-$(VERSION)-$(DATE).xml
-	sed -i "s/VIBSIZE/$(shell stat --format %s VIB/vib20/wmasterd/CMU_bootbank_wmasterd_$(VERSION).vib)/g" ../metadata/vibs/wmasterd-$(VERSION)-$(DATE).xml
-	sed -i "s/VIBSHA256/$(shell sha256sum VIB/vib20/wmasterd/CMU_bootbank_wmasterd_$(VERSION).vib | cut -f 1 -d ' ')/g" ../metadata/vibs/wmasterd-$(VERSION)-$(DATE).xml
-	sed -i "s/SIZE/$(shell stat --format %s ../stage.vtar)/" ../metadata/vibs/wmasterd-$(VERSION)-$(DATE).xml
-	sed -i "s/SHA256/$(shell sha256sum ../wmasterd | cut -f 1 -d ' ')/" ../metadata/vibs/wmasterd-$(VERSION)-$(DATE).xml
-	sed -i "s/SHA1/$(shell sha1sum ../stage.vtar | cut -f 1 -d ' ')/" ../metadata/vibs/wmasterd-$(VERSION)-$(DATE).xml
-	cp ../metadata/vmware.tmp ../metadata/vmware.xml
-	sed -i "s/RELEASEDATE/$(RELEASEDATE)/" ../metadata/vmware.xml
-	sed -i "s/VERSION/$(VERSION)/g" ../metadata/vmware.xml
-	sed -i "s/VIBSIZE/$(shell stat --format %s VIB/vib20/wmasterd/CMU_bootbank_wmasterd_$(VERSION).vib)/g" ../metadata/vmware.xml
-	sed -i "s/VIBSHA256/$(shell sha256sum VIB/vib20/wmasterd/CMU_bootbank_wmasterd_$(VERSION).vib | cut -f 1 -d ' ')/g" ../metadata/vmware.xml
-	cd ../metadata; zip -r ../metadata.zip vmware.xml vendor-index.xml bulletins/wmasterd-$(VERSION).xml vibs/wmasterd-$(VERSION)-$(DATE).xml; cd -
-	mv ../metadata.zip VIB/
-	cd VIB/; zip -r ../../../CMU-wmasterd-$(VERSION)-offline_bundle.zip index.xml vendor-index.xml metadata.zip vib20/; cd -
-	cp ../../CMU-wmasterd-$(VERSION)-offline_bundle.zip ../dist/esx/
-	rm -rf VIB ../wmasterd ../metadata/vmware.xml ../metadata/vibs/wmasterd-$(VERSION)-$(DATE).xml ../metadata/bulletins/wmasterd-$(VERSION).xml ../stage.vtar
+offline-bundle: wmasterd-esx
+	../scripts/build_vib.sh $(VERSION)
 
 doc:
 	cd ..; doxygen Doxyfile; cd -
@@ -393,14 +293,16 @@ dist: doc all
 
 	cd ../..; tar --exclude=.git --exclude=android/packages -cjvf welled_$(VERSION)_dist.tar.bz2 welled/; cd -
 
-debian:
+welled-debian: PACKAGE=welled
+welled-debian: welled gelled gelled-ctrl gelled-gui
 	mkdir -p welled-$(VERSION)/DEBIAN/
 	mkdir -p welled-$(VERSION)/etc/
 	mkdir -p welled-$(VERSION)/bin/
 	mkdir -p welled-$(VERSION)/lib/systemd/system/
 	mkdir -p welled-$(VERSION)/usr/share/man/man8/
 	cp ../DEBIAN/control  welled-$(VERSION)/DEBIAN/
-	sed -i "s/2.2.1/$(VERSION)/"  welled-$(VERSION)/DEBIAN/control
+	sed -i "s/PACKAGE/$(PACKAGE)/"  welled-$(VERSION)/DEBIAN/control
+	sed -i "s/VERSION/$(VERSION)/"  welled-$(VERSION)/DEBIAN/control
 	sed -i "s/Architecture: all/Architecture: $(ARCH)/"  welled-$(VERSION)/DEBIAN/control
 	cp $(OUTDIR)/welled welled-$(VERSION)/bin/
 	cp $(OUTDIR)/gelled welled-$(VERSION)/bin/
@@ -416,13 +318,31 @@ debian:
 	dpkg -b welled-$(VERSION)
 	rm -rf welled-$(VERSION)
 
-debian-x86_64-Linux: x86_64-Linux debian
+wmasterd-debian: PACKAGE=wmasterd
+wmasterd-debian: wmasterd wmasterd.8
+	mkdir -p wmasterd-$(VERSION)/DEBIAN/
+	#mkdir -p wmasterd-$(VERSION)/etc/
+	mkdir -p wmasterd-$(VERSION)/bin/
+	mkdir -p wmasterd-$(VERSION)/lib/systemd/system/
+	mkdir -p wmasterd-$(VERSION)/usr/share/man/man8/
+	cp ../DEBIAN/control  wmasterd-$(VERSION)/DEBIAN/
+	sed -i "s/PACKAGE/$(PACKAGE)/"  wmasterd-$(VERSION)/DEBIAN/control
+	sed -i "s/VERSION/$(VERSION)/"  wmasterd-$(VERSION)/DEBIAN/control
+	sed -i "s/Architecture: all/Architecture: $(ARCH)/"  wmasterd-$(VERSION)/DEBIAN/control
+	cp $(OUTDIR)/wmasterd wmasterd-$(VERSION)/bin/
+	cp ../scripts/wmasterd.path wmasterd-$(VERSION)/lib/systemd/system/
+	cp ../scripts/wmasterd.service wmasterd-$(VERSION)/lib/systemd/system/
+	cp ../man/wmasterd.8.gz wmasterd-$(VERSION)/usr/share/man/man8/
+	dpkg -b wmasterd-$(VERSION)
+	rm -rf wmasterd-$(VERSION)
+
+welled-debian-x86_64-Linux: x86_64-Linux welled-debian
 	mv welled-$(VERSION).deb ../dist/x86_64-Linux/
 	rm -rf welled-$(VERSION) welled-$(VERSION).deb
 
-debian-i386-Linux: i386-Linux debian
-	mv welled-$(VERSION).deb ../dist/i386-Linux/
-	rm -rf welled-$(VERSION) welled-$(VERSION).deb
+wmasterd-debian-x86_64-Linux: x86_64-Linux wmasterd-debian
+	mv wmasterd-$(VERSION).deb ../dist/x86_64-Linux/
+	rm -rf wmasterd-$(VERSION) wmasterd-$(VERSION).deb
 
 debian-vyos:
 	mkdir -p welled-$(VERSION)-vyos/DEBIAN/
@@ -454,14 +374,14 @@ rpm:
 	mkdir -p welled-$(VERSION)
 	mkdir -p welled-$(VERSION)/etc/
 	mkdir -p welled-$(VERSION)/bin/
-	mkdir -p welled-$(VERSION)/usr/share/welled/pix/
+	mkdir -p welled-$(VERSION)/usr/local/share/welled/pix/
 	mkdir -p welled-$(VERSION)/lib/systemd/system/
 	mkdir -p welled-$(VERSION)/usr/local/share/man/man8/
 	install -m 755 ../bin/welled welled-$(VERSION)/bin/
 	install -m 755 ../bin/gelled welled-$(VERSION)/bin/
 	install -m 755 ../bin/gelled-ctrl welled-$(VERSION)/bin/
 	install -m 755 ../bin/gelled-gui welled-$(VERSION)/bin/
-	install -m 755 ../pix/gps.png welled-$(VERSION)/usr/share/welled/pix/
+	install -m 755 ../pix/gps.png welled-$(VERSION)/usr/local/share/welled/pix/
 	install -m 755 ../scripts/welled.path welled-$(VERSION)/lib/systemd/system/
 	install -m 755 ../scripts/welled.service welled-$(VERSION)/lib/systemd/system/
 	install -m 755 ../scripts/gelled.service welled-$(VERSION)/lib/systemd/system/gelled.service
@@ -480,8 +400,8 @@ rpm-x86_64-Linux: x86_64-Linux rpm
 	cp ../rpmbuild/RPMS/x86_64/welled-$(VERSION)-1.fc30.x86_64.rpm ../dist/x86_64-Linux/
 	rm -rf ../rpmbuild
 
-rpm-i386-Linux: i386-Linux rpm
-	cp ../rpmbuild/RPMS/i386/welled-$(VERSION)-1.fc30.i386.rpm ../dist/i386-Linux/
-	rm -rf ../rpmbuild
-
+install-gps: gelled gelled-ctrl gelled-gui
+	mkdir -p /usr/local/share/welled/pix/
+	cp ../pix/gps.png /usr/local/share/welled/pix/gps.png
+	cp ../bin/gelled* /usr/local/bin/
 

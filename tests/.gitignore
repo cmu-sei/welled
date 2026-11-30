@@ -1,0 +1,4 @@
+*.o
+test_wmasterd
+test_welled
+test_gelled

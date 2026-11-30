@@ -1,5 +1,10 @@
 #include <osm-gps-map.h>
 #include <gtk/gtk.h>
+
+/* G_APPLICATION_DEFAULT_FLAGS needs GLib 2.74; Ubuntu 22.04 has 2.72 */
+#if !GLIB_CHECK_VERSION(2, 74, 0)
+#define G_APPLICATION_DEFAULT_FLAGS G_APPLICATION_FLAGS_NONE
+#endif
 #include <pthread.h>
 #include <gps.h>
 #include <stdlib.h>
@@ -7,6 +12,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <sys/wait.h>
+#include <syslog.h>
 
 #define CONFIG_FILE "/etc/welled.conf"
 
@@ -16,7 +22,10 @@ OsmGpsMapLayer *osd;
 OsmGpsMapImage *image;
 GdkPixbuf *pixbuf;
 gchar gps_icon[256];
+
+/** for osmgpsmap options */
 gchar map_server[256];
+gchar cachedir[256];
 
 /** for controlling gps thread */
 pthread_t gps_tid;
@@ -51,15 +60,87 @@ gchar longitude_string_new[30];
 float latitude_new;
 float longitude_new;
 
+/** for gelled-ctrl execution */
+int radio_id;
+char radio_str[4];
+int vsock;
+char wmasterd_address[16];
+int wmasterd_port;
+char wmasterd_port_str[6];
+char protocol[6];
+
 int verbose;
 int running;
+int loglevel;
 
 float lat;
 float lon;
 int zoom;
 
+void print_debug(int level, char *format, ...)
+{
+	char buffer[1024];
+
+	if (loglevel < 0)
+		return;
+
+	if (level > loglevel)
+		return;
+
+	va_list args;
+	va_start(args, format);
+	vsprintf(buffer, format, args);
+	va_end(args);
+
+	char *lev;
+	switch(level) {
+		case 0:
+			lev = "emerg";
+			break;
+		case 1:
+			lev = "alert";
+			break;
+		case 2:
+			lev = "crit";
+			break;
+		case 3:
+			lev = "error";
+			break;
+		case 4:
+			lev = "warning";
+			break;
+		case 5:
+			lev = "notice";
+			break;
+		case 6:
+			lev = "info";
+			break;
+		case 7:
+			lev = "debug";
+			break;
+		default:
+			lev = "unknown";
+			break;
+	}
+
+#ifndef _WIN32
+	syslog(level, "%s: %s", lev, buffer);
+#endif
+	time_t now;
+	struct tm *mytime;
+	char timebuff[128];
+	time(&now);
+	mytime = gmtime(&now);
+
+	if (strftime(timebuff, sizeof(timebuff), "%Y-%m-%dT%H:%M:%SZ", mytime)) {
+		printf("%s - gelled: %8s: %s\n", timebuff, lev, buffer);
+	} else {
+		printf("gelled: %8s: %s\n", lev, buffer);
+	}
+}
+
 /**
- *      Convert decimal degrees to decimal minutes
+ *	Convert decimal degrees to decimal minutes
  *
  */
 void dec_deg_to_dec_min(float orig, char *dest, int len)
@@ -96,8 +177,8 @@ void dec_deg_to_dec_min(float orig, char *dest, int len)
 }
 
 /**
- *      monitor gps and set a watch for events
- *      this thread will post location updates if enabled
+ *	monitor gps and set a watch for events
+ *	this thread will post location updates if enabled
  */
 void *gps(void *arg)
 {
@@ -108,12 +189,11 @@ void *gps(void *arg)
 open:
 	rc = gps_open(gpsd_address, gpsd_port, &gps_data);
 	if (rc  == -1) {
-		if (verbose)
-			g_print("could not connect to gpsd\n");
+		print_debug(LOG_ERR, "could not connect to gpsd");
 		sleep(1);
 		goto open;
-	} else if (verbose) {
-		g_print("gpsd connection opened\n");
+	} else {
+		print_debug(LOG_DEBUG, "gpsd connection opened");
 	}
 
 	gps_stream(&gps_data, WATCH_ENABLE | WATCH_JSON, NULL);
@@ -126,8 +206,7 @@ open:
 		/* read data */
 		rc = gps_read(&gps_data, NULL, 0);
 		if (rc == -1) {
-			if (verbose)
-				g_print("gpsd connection died\n");
+			print_debug(LOG_ERR, "gpsd connection died");
 			sleep(1);
 			goto open;
 		}
@@ -135,9 +214,7 @@ open:
 		/* Display data from the GPS receiver. */
 		if (!isnan(gps_data.fix.latitude) &&
 				!isnan(gps_data.fix.longitude)) {
-			if (verbose) {
-				printf("got update from gpsd\n");
-			}
+			print_debug(LOG_DEBUG, "got update from gpsd");
 			pthread_mutex_lock(&gps_mutex);
 			latitude = gps_data.fix.latitude;
 			longitude = gps_data.fix.longitude;
@@ -145,6 +222,7 @@ open:
 			g_snprintf(longitude_string, 30, "%f", longitude);
 			pthread_mutex_unlock(&gps_mutex);
 		}
+
 	}
 	gps_close(&gps_data);
 
@@ -152,16 +230,40 @@ open:
 }
 
 /*
- *      Send new location to gelled-ctrl
+ *	Send new location to gelled-ctrl
  */
 static void send_location(void)
 {
+	print_debug(LOG_INFO, "send_location");
+
 	pid_t pid;
 	struct stat buf_stat;
+	char *args[20];
+	int index;
 
+	for (index = 0; index < 20; index++) {
+		args[index] = NULL;
+	}
+	index = 0;
+
+	args[0] = "gelled-ctrl";
+	args[1] = "-r";
+	args[2] = (char *)&radio_str;
+	args[3] = "-P";
+	args[4] = (char *)&wmasterd_port_str;
+	args[5] = "-y";
+	args[6] = (char *)&latitude_string_new;
+	args[7] = "-x";
+	args[8] = (char *)&longitude_string_new;
+	index = 8;
+	if (!vsock) {
+		args[9] = "-s";
+		args[10] = wmasterd_address;
+		index = 10;
+	}
 	if (verbose) {
-		printf("sending %s %s\n", latitude_string_new,
-				longitude_string_new);
+		index++;
+		args[index] = "-v";
 	}
 
 	/* fork */
@@ -169,34 +271,27 @@ static void send_location(void)
 
 	if (pid == -1) {
 		perror("fork");
+		print_debug(LOG_ERR, "could not fork");
 	} else if (pid == 0) {
 		/* child */
 		if (stat("/bin/gelled-ctrl", &buf_stat) == 0) {
-			if (verbose) {
-				execl("/bin/gelled-ctrl", "gelled-ctrl",
-					"-v", "-y", latitude_string_new,
-					"-x", longitude_string_new, NULL);
-			} else {
-				execl("/bin/gelled-ctrl", "gelled-ctrl",
-					"-y", latitude_string_new,
-					"-x", longitude_string_new, NULL);
-			}
+			execv("/bin/gelled-ctrl", args);
 		} else {
-			g_print("could not find gelled-ctrl\n");
+			print_debug(LOG_ERR, "could not find gelled-ctrl");
 			_exit(EXIT_FAILURE);
 		}
 	} else {
 		/* parent - wait on child */
 		waitpid(pid, NULL, 0);
 	}
+
+	return;
 }
 
 static void get_new_location(GtkWidget *widget, gpointer user_data)
 {
 	g_object_get((OsmGpsMap *)map, "latitude", &latitude_new, "longitude", &longitude_new, NULL);
-	if (verbose) {
-		g_print("crosshair: %f %f\n", latitude_new, longitude_new);
-	}
+	print_debug(LOG_DEBUG, "crosshair: %f %f", latitude_new, longitude_new);
 
 //	OsmGpsMapPoint *location;
 //	location = osm_gps_map_get_event_location((OsmGpsMap *)map,
@@ -226,7 +321,7 @@ static void zoom_to_current_location(GtkWidget *widget, gpointer user_data)
 }
 
 /**
- *      destrors the main gui window
+ *	destrors the main gui window
  */
 static void quit_click(GtkWidget *f)
 {
@@ -234,7 +329,7 @@ static void quit_click(GtkWidget *f)
 }
 
 /**
- *      creates the about window
+ *	creates the about window
  */
 static void show_about(GtkWidget *f)
 {
@@ -245,7 +340,7 @@ static void show_about(GtkWidget *f)
 		"http://www.openstreetmaps.org",
 		"Map data is available under the Open Database Licence.",
 		"Copyright © OpenStreetMap contributors",
-	       	"License and Terms at www.openstreetmap.org/copyright",
+		"License and Terms at www.openstreetmap.org/copyright",
 		"or www.opendatacommons.org/licenses/odbl.", NULL};
 
 	/* Create dialog */
@@ -258,7 +353,7 @@ static void show_about(GtkWidget *f)
 		"GELLED-GUI");
 	gtk_about_dialog_set_version(about, VERSION_STR);
 	gtk_about_dialog_set_copyright(about,
-		"Copyright 2019 © Carnegie Mellon University");
+		"Copyright 2019-2024 © Carnegie Mellon University");
 	gtk_about_dialog_set_website(about, "http://www.cert.org");
 	gtk_about_dialog_set_authors(about, auth);
 	gtk_about_dialog_set_license_type(about,  GTK_LICENSE_LGPL_2_1);
@@ -275,7 +370,7 @@ static void show_about(GtkWidget *f)
 }
 
 /**
- *      save new gpsd address
+ *	save new gpsd address
  */
 void save_gpsd_address(GtkWidget *f, gpointer data)
 {
@@ -285,8 +380,7 @@ void save_gpsd_address(GtkWidget *f, gpointer data)
 		gtk_entry_get_text(GTK_ENTRY(entry_address)), 16);
 	g_strlcpy(gpsd_port, gtk_entry_get_text(GTK_ENTRY(entry_port)), 6);
 
-	if (verbose)
-		g_print("%s:%s\n", gpsd_address, gpsd_port);
+	print_debug(LOG_DEBUG, "gpsd: %s:%s", gpsd_address, gpsd_port);
 
 	pthread_cancel(gps_tid);
 	pthread_join(gps_tid, NULL);
@@ -299,7 +393,7 @@ void save_gpsd_address(GtkWidget *f, gpointer data)
 }
 
 /**
- *      adjust gpsd server settings
+ *	adjust gpsd server settings
  */
 void set_gpsd_address(GtkWidget *f)
 {
@@ -356,7 +450,7 @@ void set_gpsd_address(GtkWidget *f)
 }
 
 /**
- *      updates the gui display's text fields
+ *	updates the gui display's text fields
  */
 gboolean update_display(void)
 {
@@ -368,12 +462,10 @@ gboolean update_display(void)
 	gtk_widget_queue_draw(view_lat);
 	gtk_widget_queue_draw(view_lon);
 
-	if (verbose) {
-		g_print("current: %f %f\n", latitude, longitude);
-	}
+	print_debug(LOG_DEBUG, "location: %f %f", latitude, longitude);
 
 	/* draw current location */
-	if (pixbuf) {
+	if (pixbuf && map) {
 		osm_gps_map_image_remove_all((OsmGpsMap *)map);
 		image = osm_gps_map_image_add((OsmGpsMap *)map,
 				latitude, longitude, pixbuf);
@@ -404,8 +496,7 @@ static void activate(GtkApplication *app, gpointer user_data)
 	/* create window */
 	window = gtk_application_window_new(app);
 	gtk_window_set_default_size(GTK_WINDOW(window), 600, 350);
-	gtk_window_set_title(GTK_WINDOW(window),
-		"GELLED-GUI");
+	gtk_window_set_title(GTK_WINDOW(window), "GELLED-GUI");
 	gtk_container_set_border_width(GTK_CONTAINER(window), 10);
 
 	/* create grid */
@@ -457,8 +548,8 @@ static void activate(GtkApplication *app, gpointer user_data)
 	map = g_object_new (OSM_TYPE_GPS_MAP,
 			//"map-source", map_source,
 			//"repo-uri", map_server,
-			//"tile-cache", cachedir,
-			//"tile-cache-base", cachebasedir,
+			"tile-cache", cachedir,
+			//"t../tmp/descriptor.xmlile-cache-base", cachebasedir,
 			"proxy-uri", g_getenv("http_proxy"),
 			NULL);
 
@@ -478,7 +569,7 @@ static void activate(GtkApplication *app, gpointer user_data)
 
 	g_signal_connect(G_OBJECT(map), "button-press-event",
 			G_CALLBACK(get_new_location), NULL);
-	
+
 	/* add map in row 1 */
 	gtk_grid_attach(GTK_GRID(grid), map, 0, 1, 5, 20);
 
@@ -550,6 +641,7 @@ int main (int argc, char **argv)
 	int ret;
 	GKeyFile* gkf;
 	gchar *key_value;
+	int key_value_int;
 	static int show_version;
 	GError *error;
 	GOptionContext *context;
@@ -560,11 +652,18 @@ int main (int argc, char **argv)
 			"Show version", NULL},
 		{ "verbose", 'v', 0, G_OPTION_ARG_NONE, &verbose,
 			"Be verbose", NULL },
+		{ "debug", 'D', 0, G_OPTION_ARG_INT, &loglevel,
+			"deug level for syslog", NULL },
 		{ NULL }
 	};
 
 	error = NULL;
+	vsock = 0;
+	running = 1;
 	show_version = 0;
+	loglevel = 3;
+	radio_id = 0;
+	snprintf(radio_str, 3, "%d", radio_id);
 
 	context = g_option_context_new("arguments");
 	g_option_context_add_main_entries(context, entries, NULL);
@@ -575,14 +674,9 @@ int main (int argc, char **argv)
 		return EXIT_FAILURE;
 	}
 	if (show_version) {
-		printf("gelled-gui version %s\n", VERSION_STR);
+		print_debug(LOG_DEBUG, "version %s", VERSION_STR);
 		return EXIT_SUCCESS;
 	}
-
-	if (verbose)
-		printf("entering verbose mode\n");
-
-	running = 1;
 
 	gkf = g_key_file_new();
 	if (!g_key_file_load_from_file(
@@ -593,40 +687,83 @@ int main (int argc, char **argv)
 	}
 
 	/* get gpsd options */
-	key_value = g_key_file_get_string(gkf, "sibs", "gpsd_address", NULL);
+	key_value = g_key_file_get_string(gkf, "gelled", "gpsd_address", NULL);
 	if (key_value)
 		g_snprintf(gpsd_address, 16, "%s", key_value);
 	else
 		g_snprintf(gpsd_address, 16, "127.0.0.1");
 
-	key_value = g_key_file_get_string(gkf, "sibs", "gpsd_port", NULL);
+	key_value = g_key_file_get_string(gkf, "gelled", "gpsd_port", NULL);
 	if (key_value)
 		g_snprintf(gpsd_port, 6, "%s", key_value);
 	else
 		g_snprintf(gpsd_port, 6, "2947");
 
-	key_value = g_key_file_get_string(gkf, "sibs", "gps_icon", NULL);
+	key_value_int = g_key_file_get_integer(gkf, "gelled", "radio_id", NULL);
+	if (key_value_int) {
+		radio_id = key_value_int;
+		g_snprintf(radio_str, 3, "%d", radio_id);
+	} else {
+		g_snprintf(gpsd_port, 6, "2947");
+	}
+
+	key_value = g_key_file_get_string(gkf, "gelled", "gps_icon", NULL);
 	if (key_value)
 		g_snprintf(gps_icon, 256, "%s", key_value);
 	else
-		g_snprintf(gps_icon, 256, "/usr/share/welled/pix/gps.png");
+		g_snprintf(gps_icon, 256, "/usr/local/share/welled/pix/gps.png");
 
 	if (stat(gps_icon, &buf_stat) == 0) {
 		pixbuf = gdk_pixbuf_new_from_file(gps_icon, NULL);
 	} else {
+		printf("ERROR: cannot find gps_icon %s\n", gps_icon);
 		pixbuf = NULL;
 	}
 
-	key_value = g_key_file_get_string(gkf, "sibs", "map_server", NULL);
+	key_value = g_key_file_get_string(gkf, "gelled", "cachedir", NULL);
+	if (key_value)
+		g_snprintf(cachedir, 256, "%s", key_value);
+	else
+		g_snprintf(cachedir, 256, "/tmp/gelled");
+
+
+	key_value = g_key_file_get_string(gkf, "gelled", "map_server", NULL);
 	if (key_value)
 		g_snprintf(map_server, 256, "%s", key_value);
 	else
 		g_snprintf(map_server, 256,
 				"https://tile.openstreetmap.org/#Z/#X/#Y.png");
 
+	key_value = g_key_file_get_string(gkf, "gelled", "protocol", NULL);
+	if (key_value) {
+		if (strncmp(protocol, "vsock", 5) == 0) {
+			vsock = 1;
+		}
+	} else {
+		g_snprintf(wmasterd_address, 15, "127.0.0.1");
+	}
+
+	key_value = g_key_file_get_string(gkf, "gelled", "wmasterd_address", NULL);
+	if (key_value)
+		g_snprintf(wmasterd_address, 15, "%s", key_value);
+	else
+		g_snprintf(wmasterd_address, 15, "127.0.0.1");
+
+	key_value_int = g_key_file_get_integer(gkf, "gelled", "wmasterd_port", NULL);
+	if (key_value_int) {
+		wmasterd_port = key_value_int;
+		g_snprintf(wmasterd_port_str, 3, "%d", wmasterd_port);
+	} else {
+		g_snprintf(wmasterd_port_str, 6, "2947");
+	}
+
 	if (verbose) {
 		g_print("map server %s\n", map_server);
+		g_print("cachedir %s\n", cachedir);
+		g_print("radio %d\n", radio_id);
 	}
+
+	print_debug(LOG_INFO, "setup complete");
 
 	/* initialize mutex */
 	pthread_mutex_init(&gps_mutex, NULL);

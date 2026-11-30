@@ -70,6 +70,7 @@ Some of these programs can be compiled to run on multiple operating systems:
 * Vyos
 * Windows 7
 * ESXi
+* Proxmox
 
 The structure of this project's repository is as follows:
 ```
@@ -101,7 +102,7 @@ firefox ../html/index.html
 ```
 
 If you do not have Doxygen installed, you can read the heavy documentation
-contained within the source files. These comments are the source of the 
+contained within the source files. These comments are the source of the
 information used by Doxygen.
 
 There are also man pages for `welled`, `gelled`, `gelled-ctrl` and `wmasterd`.
@@ -203,9 +204,9 @@ cp ./drivers/net/wireless/mac80211_hwsim.ko /lib/modules/$(uname -r)/kernel/driv
 
 ## Prerequisites for installing welled
 First, you need a recent Linux kernel with the `mac80211_hwsim` module
-available. 
+available.
 Second, you will also need to have VMCI Sockets enabled in your kernel. On the
-OpenWRT VM, the following modules are required: `vmw_vmci`, `vsock`, and 
+OpenWRT VM, the following modules are required: `vmw_vmci`, `vsock`, and
 `vmw_vsock_vmci_transport`.
 Finally, the `welled` program also requires `libnl-3` to be installed.
 
@@ -225,16 +226,24 @@ You need to have VMCI Sockets enabled in your kernel. This requires `vmw_vmci`,
 have `libpng` and `libglib2` installed.
 
 ## Prerequisites for building gelled and gelled-ctrl
-You must have `libpng-dev` and `libglib2.0-dev` installed.
+You must have `libcurl4-gnutls-dev', 'libpng-dev` and `libglib2.0-dev` installed.
 ```
-apt-get install libpng-dev libglib2.0-dev
+apt-get install libcurl4-gnutls-dev libpng-dev libglib2.0-dev
 ```
+
+## Prerequisites for building gelled-gui
+In addition to the above prerequisites, you will need to have additional
+libraries for gelled-gui. You will need `gtk3+-3.0`, 'libgps-dev` and
+`osmgpsmap-dev`.
 
 ## Prerequisites for installing wmasterd
 The host must support VSOCK with SOCK_DGRAM. `wmasterd` has been run on:
 * ESXi 5.5
 * ESXi 6.0
+* ESXi 7.0
 * Windows 7 with VMware Workstation 12 and 14
+* Windows 10 with VMware Workstation 17
+* OpenWrt 23.05
 
 ## Building welled for Linux
 `welled` has been used on:
@@ -244,6 +253,9 @@ The host must support VSOCK with SOCK_DGRAM. `wmasterd` has been run on:
 * Fedora 23
 * Fedora 27
 * Ubuntu 12.04
+`welled` 3.0.0 has been used on:
+* Fedora 38
+* Ubuntu 22.04
 
 An RPM and a Debian package are available for `welled`. It contains the three
 client programs of `welled`, `gelled` and `gelled-ctrl`.
@@ -314,7 +326,7 @@ The following websites provide more detail:
 * http://wiki.openwrt.org/doc/howto/build.a.package
 * http://wiki.openwrt.org/doc/devel/patches
 
-Once you have downloaded the OpenWRT source with `git`, place the `welled` 
+Once you have downloaded the OpenWRT source with `git`, place the `welled`
 source in the package directory.
 
 You will need to install the `quilt` package if you are compiling on Fedora.
@@ -326,7 +338,7 @@ And possible Ubuntu.
 sudo apt-get install quilt gawk subversion
 ```
 
-As mentioned before, build the OpenWrt kernel with `vmw_vmci`, `vsock` and 
+As mentioned before, build the OpenWrt kernel with `vmw_vmci`, `vsock` and
 `vmw_vsock_vmci_transport`. Enable `libnl`, `mac80211_hwsim` and `welled`. Note
 that `gelled-ctrl` now requires `glib2` to parse a configuration file.
 Create a VMDK image file and load it onto your ESXi host. You may also wish to
@@ -337,7 +349,7 @@ options inside of the `make menuconfig` step: VMDK, the size of the root and
 kernel partitions, and any other tools you would like to install.
 You may edit the `openwrt` configuration files under `doc/` if you would like
 to build an image with a specific IP, MAC, SSID, passphrase, etc. Take note that
-the `mac80211_hwsim` modprobe configuration file that gets copied to the 
+the `mac80211_hwsim` modprobe configuration file that gets copied to the
 `/etc/modules.d/` directory may not copy correctly and/or may get overwritten
 when `mac80211_hwsim` is actually installed (this is my hunch).
 
@@ -346,7 +358,7 @@ Note that chaos calmer, 15.05 is used in this example.
 #git clone git://git.openwrt.org/openwrt.git
 git clone -b chaos_calmer git://github.com/openwrt/openwrt.git
 cd openwrt/package
-git clone https://github.com/cmu-sei/welled.git
+git clone https://gitlab.sky.cert.org/cwd/welled.git
 cd ..
 cat package/welled/vmw.mk >> package/kernel/linux/modules/virtual.mk
 cp package/welled/patches/compat-wireless-2016-01-10/* package/kernel/mac80211/patches/
@@ -364,38 +376,15 @@ sed -i "s/# CONFIG_VMDK_IMAGES is not set/CONFIG_VMDK_IMAGES=y/" .config
 sed -i "s/# CONFIG_TARGET_IMAGES_PAD is not set/CONFIG_TARGET_IMAGES_PAD=y/" .config
 sed -i "s/CONFIG_TARGET_KERNEL_PARTSIZE=4/CONFIG_TARGET_KERNEL_PARTSIZE=1024/" .config
 sed -i "s/CONFIG_TARGET_ROOTFS_PARTSIZE=48/CONFIG_TARGET_ROOTFS_PARTSIZE=4096/" .config
-make target/linux/{clean,prepare} V=s QUILT=1 
+make target/linux/{clean,prepare} V=s QUILT=1
 make -j 8 # number of cpus * 1.5
 ```
-
-## 23.05 Development notes
-```
-git clone --single-branch --branch openwrt-23.05 https://github.com/openwrt/openwrt.git
-cd openwrt/package
-git clone https://github.com/cmu-sei/welled.git
-git clone https://github.com/cmu-sei/vtunnel.git
-cd ..
-./scripts/feeds update
-./scripts/feeds install luci-ssl
-./scripts/feeds install glib2
-cat package/welled/vmw.mk >> package/kernel/linux/modules/virtual.mk
-mkdir target/linux/x86/64/profiles/
-cp package/welled/64/profiles/001_welled.mk target/linux/x86/64/profiles/
-#echo CONFIG_TARGET_KERNEL_PARTSIZE=1024 >> .config
-#sed -i "s/CONFIG_TARGET_KERNEL_PARTSIZE=16/CONFIG_TARGET_KERNEL_PARTSIZE=1024/" .config
-sed -i "s/CONFIG_TARGET_ROOTFS_PARTSIZE=104/CONFIG_TARGET_ROOTFS_PARTSIZE=4096/" .config
-touch target/linux/x86/Makefile
-make target/linux/{clean,prepare} V=s QUILT=1
-make -j 12 # number of cpus * 1.5
-```
-
-
 ## 18.06 Development notes
 git clone --single-branch --branch openwrt-18.06 https://github.com/openwrt/openwrt.git
 cd openwrt/package
 git clone https://github.com/cmu-sei/welled.git
 git clone https://github.com/cmu-sei/vtunnel.git
-git clone https://github.com/fangli/openwrt-vm-tools package/open-vm-tools
+git clone https://github.com/fangli/openwrt-vm-tools open-vm-tools
 cd ..
 ./scripts/feeds update
 ./scripts/feeds install luci-ssl
@@ -407,14 +396,38 @@ touch target/linux/x86/Makefile
 make menuconfig #select arch x86_64, enable welled and open-vm-tools and softflowd and kmod-scsi-cdrom and vsock modules and wireless-tools and vtunnel
 make -j 12
 
+## More notes for 23.05
+./scripts/feeds install libpam
+./scripts/feeds install libnetsnmp
+cp package/welled/virtual.mk package/kernel/linux/modules/
+cp package/welled/64/profiles/001_welled-vmci.mk target/linux/x86/64/profiles/
+cp package/welled/64/profiles/001_welled-virtio.mk target/linux/x86/64/profiles/
+#cp -r package/welled/vmware_guest target/linux/x86/
+#cp -r package/welled/virtio_guest target/linux/x86/
+make menuconfig #select arch x86_64 and welled profile for vmware or virtio
+PACKAGE_kmod-vhost-net
+PACKAGE_kmod-vhost
+
+# Until we get the build menu to work, you can manually add these to .config:
+```
+CONFIG_VIRTIO_VSOCKETS=y
+CONFIG_VIRTIO_VSOCKETS_COMMON=y
+CONFIG_VSOCKETS=y
+CONFIG_VIRTIO=y
+CONFIG_VSOCKETS_LOOPBACK=y
+CONFIG_VSOCKETS_DIAG=y
+CONFIG_HYPERV=y
+CONFIG_HYPERV_VSOCKETS=y
+```
+
 Steps to rebuild `welled` package if making modifications.
 ```
 make V=s package/welled/install
 ```
 
-Once you have started the OpenWRT VM, you will probably need to use the web 
+Once you have started the OpenWRT VM, you will probably need to use the web
 interface to configure the networking. welled should be enabled by default.
-Included in this package will be sample configuration files named `network` 
+Included in this package will be sample configuration files named `network`
 and `wireless`. These were taken from a live system and may not be all that
 is necessary to get the OpenWRT networking subsystem configured correctly. Use
 them as a guide when configuring the system through the web interface. These
@@ -440,6 +453,13 @@ Just follow these steps after getting the image running.
 7. restart the network
 8. profit
 
+Create the iso:
+```
+make V=s package/welled/install
+mkisofs -o /tmp/welled.iso ./bin/packages/x86_64/base/welled_3.0.0_x86_64.ipk
+```
+
+Update the VM:
 ```
 opkg update
 opkg install kmod-scsi-core kmod-scsi-cdrom kmod-fs-isofs
@@ -453,6 +473,11 @@ opkg install /mnt/welled_2.2.1_x86_64.ipk
 You must compile `wmasterd` for an x86_64 GNU/Linux system, then copy the file
 to the ESXi host. The Makefile's esx target will create a tarball containing the
 `wmasterd` executable, an init script, and an installation script.
+ESXi requires an older version of glibc then used on our development VMs. The
+source file therefore specifies a version of memcpy from glibc 2.25.
+
+If compiling on a machine with glibc 2.34 it is not possible to build for ESXi
+because is uses an older glibc version.
 ```
 cd src
 make esx
@@ -465,7 +490,7 @@ make offline-bundle
 
 
 ## Installing wmasterd on ESXi
-Once you have placed the tarball on the ESXi host, unpack it and run the 
+Once you have placed the tarball on the ESXi host, unpack it and run the
 installation script. This will enable but not start the service. Note that you
 must use the correct version when using the example below. This script will
 install the service into the bookbank for persistence.
@@ -485,6 +510,10 @@ of `welled` client nodes to both STDOUT and /tmp/wmasterd.status.
 Be advised this this script will default to enabled distance mode with `-d` and
 also will enabled a "cache" file that stores the location of each `welled`
 client into `/wmasterd_nodes`.
+
+Because the VIB is built with default a startup script that defaults to usual
+`wmasterd` arguments, we should update our VIB creation to define user-specified
+options or have `wmasterd` check for a config file that is not overwritten on boot.
 
 ## Installing wmasterd on ESXi with a VIB
 ```
@@ -537,7 +566,7 @@ point in time. `welled` is dependent on the Linux kernel and is not available
 for Windows. `gelled` and `gelled-ctrl` have not yet been tested on Windows.
 
 ## Using welled on Kali Linux without installation
-If you haven't installed `welled`, start `welled` by loading the mac80211_hwsim 
+If you haven't installed `welled`, start `welled` by loading the mac80211_hwsim
 kernel module and then execute `welled` without arguments. If you wish to see
 verbose output regarding messages received and transmitted, execute `welled`
 with the -v option.
@@ -559,7 +588,7 @@ You must also set the location of the virtual machine if you wish to have the
 signal strength adjusted by `wmasterd`. Use `gelled-ctrl` for this purpose. The
 options of interest are -x for longitude and -y for latitude.
 ```
-/bin/gelled-ctrl -x 35 -y 35
+/bin/gelled-ctrl -x -80 -y 40
 ```
 
 ## Special note on wifi distances
@@ -575,9 +604,11 @@ http://boulter.com/gps/distance/?from=40.0+-80.0&to=40.0+-80.0001&units=k
 ```
 
 ## Setting the VMs name, address, or room when in non-STEP environment
-Take note that STEP is a reference to the deprecated STEPfwd Cyber Range Management tool that has been replaced by Crucible and Topomojo.
+Take note that STEP is a reference to the deprecated STEPfwd Cyber Range Management
+tool that has been replaced by Crucible and Topomojo. In this example the room
+number is being to 55.
 ```
-/bin/gelled-ctrl -n kali-local -r 55
+/bin/gelled-ctrl -n kali-local -R 55
 ```
 
 Of course, all of these tools have usage statements, so please read themm.
@@ -653,7 +684,7 @@ Combine `welled` with OT simulation tools for converged IT/OT security training:
 - **Custom Training Environments**: Integrate with SIBS for ship automation wireless scenarios
 
 ## Building gelled
-`gelled`, the GPS emulation link layer exchange daemon, can be compiled when a 
+`gelled`, the GPS emulation link layer exchange daemon, can be compiled when a
 simulated GPS feed (NMEA sentences) us desired. It is designed to receive these
 NMEA sentences from `wmasterd` and write them to an emulated serial device. This
 can be provided by `tty0tty`, our recompiled copy of the driver named `gpstty`,
@@ -668,12 +699,17 @@ an optional behaviour which relies on the use of an in-game map server which is
 used to provide a map tile which will be used to make this determination based
 on the pixel color of the bit at the current coordinates (I know, it sounds a
 little crazy, but that is what the web says!).
+
 Instructions for building a map server for Ubuntu 12.04 can be found here:
 `https://switch2osm.org/serving-tiles/building-a-tile-server-from-packages/`
 To setup the map server so that it does not need to access the internet, you
 will need to download the javascript libraries listed in `slippymap.html` as
 well as the theme's icons. The `slippymap.html` file should also be updated to
 reflect the appropriate hostname for your map server.
+For testing, you may wish to set the map server to https://tile.openstreetmap.org.
+By default, `gelled` will cache these files locally so that it does not need
+to execute multiple HTTP requests for the same file. Beware of the disk usage
+for the `/tmp/gelled` directory.
 
 ## Example command to create serial devices
 ```
@@ -716,7 +752,7 @@ work, not just the second address. It no longer requires the user assigned MAC
 address to start with 0x42.
 
 The functionality contained within `welled` will not actively update the MAC
-addresses assigned to the hwsim radios. The driver on the system running 
+addresses assigned to the hwsim radios. The driver on the system running
 `welled` should be patched with the included patch files. These patch files will
 update the driver to use the current upstream address checking functions and
 also allow the MAC address of the first virtual radio to be passed to the driver
@@ -782,5 +818,5 @@ Then build:
 make gelled-gui
 ```
 
-Copyright 2015-2023 Carnegie Mellon University. See LICENSE.txt for terms.
+Copyright 2015-2024 Carnegie Mellon University. See LICENSE.txt for terms.
 
