@@ -172,7 +172,7 @@ void show_usage(int exval)
 	printf("Options:\n");
 	printf("  -h, --help	print this help and exit\n");
 	printf("  -V, --version	print version and exit\n");
-	printf("  -a, --any	allow any mac address (patched driver)\n");
+	printf("  -a, --any	deprecated, ignored (was: allow any mac address)\n");
 	printf("  -s, --server	wmasterd server address\n");
 	printf("  -p, --port	wmasterd server port\n");
 	printf("  -D, --debug   debug level for syslog\n");
