@@ -192,6 +192,52 @@ TEST(test_peer_disconnect_is_survived)
 	frame_reader_free(&rb);
 }
 
+TEST(test_gelled_gets_nmea_and_no_radio_frames)
+{
+	/* radio 12: a welled and a gelled, each on its own connection */
+	int w = dial(), g = dial(), other = dial(), n, i, saw_nmea = 0, saw_frame = 0;
+	struct frame_reader rg, ro;
+	char got[2048];
+	struct message_hdr hdr = {};
+
+	frame_reader_init(&rg);
+	frame_reader_init(&ro);
+	send_welled(w, 12, WMASTERD_UPDATE, "", 0, 1000);
+	send_welled(other, 13, WMASTERD_UPDATE, "", 0, 1000);
+	/* gelled's status message: header only, named gelled */
+	memcpy(hdr.name, "gelled", 6);
+	hdr.src_radio_id = 12;
+	hdr.cmd = WMASTERD_UPDATE;
+	hdr.len = sizeof(hdr);
+	send_frame(g, &hdr, sizeof(hdr), 1000);
+	usleep(200000);
+
+	/* a frame from radio 13 reaches radio 12's welled only */
+	send_welled(other, 13, WMASTERD_FRAME, "radio", 5, 1000);
+	/* wmasterd sends NMEA about once a second; wait for it on gelled's connection */
+	for (i = 0; i < 6 && !saw_nmea; i++) {
+		n = recv_frame(g, &rg, got, sizeof(got));
+		if (n > (int)sizeof(struct message_hdr)) {
+			struct message_hdr *h = (struct message_hdr *)got;
+
+			if (strncmp(h->name, "gelled", 6) == 0 &&
+					strstr(got + sizeof(*h), "GPRMC") != NULL)
+				saw_nmea = 1;
+			else
+				saw_frame = 1;	/* anything else on gelled's connection is wrong */
+		}
+	}
+	CHECK(saw_nmea, "gelled received an NMEA RMC sentence");
+	CHECK(!saw_frame, "no radio frames were sent to gelled's connection");
+	n = recv_frame(w, &ro, got, sizeof(got));
+	CHECK(n == (int)(sizeof(struct message_hdr) + 5), "welled got the radio frame, got %d", n);
+	close(w);
+	close(g);
+	close(other);
+	frame_reader_free(&rg);
+	frame_reader_free(&ro);
+}
+
 int main(int argc, char **argv)
 {
 	if (argc < 2) {
@@ -203,5 +249,6 @@ int main(int argc, char **argv)
 	RUN(test_frame_sent_one_byte_at_a_time);
 	RUN(test_corrupt_length_drops_only_that_connection);
 	RUN(test_peer_disconnect_is_survived);
+	RUN(test_gelled_gets_nmea_and_no_radio_frames);
 	return DONE();
 }
