@@ -2735,7 +2735,7 @@ static int list_interface_handler(struct nl_msg *msg, void *arg)
 	node = get_device_node_by_index(ifindex);
 	if (node == NULL) {
 		/* create node because it is a new interface */
-		node = malloc(sizeof(struct device_node));
+		node = calloc(1, sizeof(struct device_node));
 		if (node == NULL) {
 			perror("malloc");
 			_exit(EXIT_FAILURE);
@@ -2765,18 +2765,46 @@ static int list_interface_handler(struct nl_msg *msg, void *arg)
 			_exit(EXIT_FAILURE);
 		}
 
-		epaddr = malloc(sizeof(epaddr) + MAX_ADDR_LEN);
+		epaddr = calloc(1, sizeof(*epaddr) + MAX_ADDR_LEN);
+		if (!epaddr) {
+			perror("calloc");
+			_exit(EXIT_FAILURE);
+		}
 		epaddr->cmd = ETHTOOL_GPERMADDR;
 		epaddr->size = MAX_ADDR_LEN;
 		memset(&ifr, 0, sizeof(ifr));
-		strncpy(ifr.ifr_name, ifname, sizeof(node->name));
+		/* was sizeof(node->name), i.e. a pointer: names > 8 chars (phy0-mesh0) were cut */
+		strncpy(ifr.ifr_name, ifname, IFNAMSIZ - 1);
 		ifr.ifr_data = (void *)epaddr;
 
 		err = ioctl(ioctl_fd, SIOCETHTOOL, &ifr);
 		if (err < 0)
-			perror("error: Cannot read permanent address");
+			print_debug(LOG_ERR, "cannot read permanent address of %s: %s", ifname, strerror(errno));
 		else
 			memcpy(&node->perm_addr, epaddr->data, ETH_ALEN);
+
+		/*
+		 * mac80211_hwsim finds a radio by the wiphy's permanent address, not
+		 * the interface's: an interface created with its own MAC (OpenWrt
+		 * netifd "option macaddr", iw ... addr) has a different perm_addr.
+		 * Prefer the wiphy address from sysfs; keep ethtool as fallback.
+		 */
+		{
+			char path[64];
+			unsigned int m[ETH_ALEN];
+			FILE *fp;
+			int i;
+
+			snprintf(path, sizeof(path), "/sys/class/ieee80211/phy%d/macaddress", node->wiphy);
+			fp = fopen(path, "r");
+			if (fp) {
+				if (fscanf(fp, "%x:%x:%x:%x:%x:%x", &m[0], &m[1], &m[2], &m[3], &m[4], &m[5]) == ETH_ALEN) {
+					for (i = 0; i < ETH_ALEN; i++)
+						node->perm_addr[i] = (unsigned char)m[i];
+				}
+				fclose(fp);
+			}
+		}
 
 		/* adjust to addresses[1] format for unpatched drivers */
 		if (node->perm_addr[0] == 0x02)
