@@ -641,6 +641,16 @@ path needs VMware's VMCI, which has no provider on KVM/Proxmox.
 Programs that run `gelled-ctrl` for you, such as `sibs`, cannot pass `-t`: set
 `WELLED_TRANSPORT=stream` in their environment instead (`-t` overrides it).
 
+### What `/etc/welled.conf` does and does not set
+
+Only `gelled-ctrl` reads `/etc/welled.conf`, and only the `name`, `follow` and `room` keys
+from the `[gelled]` section. `gelled` does not read the file at all, and neither program
+reads `protocol` or `wmasterd_address`: the transport and the server address come from the
+command line (`-s`, `-p`, `-t`) or, for the transport, from `WELLED_TRANSPORT`. So a
+`protocol=udp` line in the file does not put `gelled` into UDP mode; without `-s` it still
+tries vsock and fails on a host without it ("socket: No such device"). Pass `-s <ip>` to
+`gelled` for UDP.
+
 ## Setting the VMs location
 You must also set the location of the virtual machine if you wish to have the
 signal strength adjusted by `wmasterd`. Use `gelled-ctrl` for this purpose. The
