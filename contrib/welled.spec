@@ -28,8 +28,10 @@
 #  
 # 	DM17-0952
 
+%{!?version:%{error:version is not defined, build with: rpmbuild --define "version X.Y.Z" ... (make -C src rpm does this)}}
+
 Name:		welled
-Version:	2.2.1
+Version:	%{version}
 Release:	1%{?dist}
 Summary:	wireless emulation
 
@@ -57,29 +59,31 @@ wireless emulation link layer exchange daemon
 mkdir -p %{buildroot}/bin/
 mkdir -p %{buildroot}/etc/
 mkdir -p %{buildroot}/lib/systemd/system/
-mkdir -p %{buildroot}/usr/local/share/man/man8/
+mkdir -p %{buildroot}/usr/share/man/man8/
 install -m 755 bin/welled %{buildroot}/bin/
 install -m 755 bin/gelled %{buildroot}/bin/
 install -m 755 bin/gelled-ctrl %{buildroot}/bin/
-install -m 755 lib/systemd/system/welled.path %{buildroot}/lib/systemd/system/
-install -m 755 lib/systemd/system/welled.service %{buildroot}/lib/systemd/system/
-install -m 755 lib/systemd/system/gelled.service %{buildroot}/lib/systemd/system/
+install -m 644 lib/systemd/system/welled.path %{buildroot}/lib/systemd/system/
+install -m 644 lib/systemd/system/welled.service %{buildroot}/lib/systemd/system/
+install -m 644 lib/systemd/system/gelled.path %{buildroot}/lib/systemd/system/
+install -m 644 lib/systemd/system/gelled.service %{buildroot}/lib/systemd/system/
 install -m 644 etc/welled.conf %{buildroot}/etc/
-install -m 444 usr/local/share/man/man8/welled.8.gz %{buildroot}/usr/local/share/man/man8/
-install -m 444 usr/local/share/man/man8/gelled.8.gz %{buildroot}/usr/local/share/man/man8/
-install -m 444 usr/local/share/man/man8/gelled-ctrl.8.gz %{buildroot}/usr/local/share/man/man8/
+install -m 444 usr/share/man/man8/welled.8.gz %{buildroot}/usr/share/man/man8/
+install -m 444 usr/share/man/man8/gelled.8.gz %{buildroot}/usr/share/man/man8/
+install -m 444 usr/share/man/man8/gelled-ctrl.8.gz %{buildroot}/usr/share/man/man8/
 
 %files
-%config /etc/welled.conf
+%config(noreplace) /etc/welled.conf
 /bin/welled
 /bin/gelled
 /bin/gelled-ctrl
+/lib/systemd/system/gelled.path
 /lib/systemd/system/gelled.service
 /lib/systemd/system/welled.path
 /lib/systemd/system/welled.service
-%doc %attr(0444,root,root) /usr/local/share/man/man8/welled.8.gz
-%doc %attr(0444,root,root) /usr/local/share/man/man8/gelled.8.gz
-%doc %attr(0444,root,root) /usr/local/share/man/man8/gelled-ctrl.8.gz
+%doc %attr(0444,root,root) /usr/share/man/man8/welled.8.gz
+%doc %attr(0444,root,root) /usr/share/man/man8/gelled.8.gz
+%doc %attr(0444,root,root) /usr/share/man/man8/gelled-ctrl.8.gz
 
 %clean
 rm -rf %{buildroot}

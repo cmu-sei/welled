@@ -23,6 +23,14 @@ env:
     libgtk-3-dev libosmgpsmap-1.0-dev libgps-dev
 
 jobs:
+  version:
+    name: Version consistency
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check that every file carrying the version agrees
+        run: scripts/check-version.sh
+
   build:
     name: Build (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -106,3 +114,140 @@ jobs:
           done
       - name: Unit tests
         run: make -C tests check
+
+  deb-build:
+    name: Build .deb (${{ matrix.image }})
+    runs-on: ubuntu-24.04
+    container: ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: ubuntu:24.04
+            artifact: deb-ubuntu-24.04
+          - image: ubuntu:22.04
+            artifact: deb-ubuntu-22.04
+    steps:
+      - name: Install dependencies
+        run: |
+          apt-get update -q
+          apt-get install -y -q build-essential pkg-config libnl-3-dev libnl-genl-3-dev \
+            libnl-route-3-dev libglib2.0-dev libpng-dev libcurl4-openssl-dev
+      - uses: actions/checkout@v4
+      - name: Build the packages
+        run: make -C src welled-debian-x86_64-Linux wmasterd-debian-x86_64-Linux
+      - name: Show package metadata
+        run: |
+          for f in dist/x86_64-Linux/*.deb; do dpkg-deb -I "$f"; dpkg-deb -c "$f"; done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist/x86_64-Linux/*.deb
+          if-no-files-found: error
+
+  deb-install:
+    name: Install .deb (${{ matrix.image }})
+    needs: deb-build
+    runs-on: ubuntu-24.04
+    # a clean image without any build dependencies, so Depends must be complete
+    container: ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: ubuntu:24.04
+            artifact: deb-ubuntu-24.04
+          - image: ubuntu:22.04
+            artifact: deb-ubuntu-22.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: debs
+      - name: Install
+        run: |
+          apt-get update -q
+          apt-get install -y -q ./debs/welled-*.deb ./debs/wmasterd-*.deb
+          dpkg -s welled wmasterd | grep -E '^(Package|Version|Status)'
+          for b in welled gelled gelled-ctrl wmasterd; do
+            test -x "/bin/$b"
+            if ldd "/bin/$b" | grep 'not found'; then echo "$b has unresolved libraries"; exit 1; fi
+          done
+          test -f /etc/welled.conf
+          test -f /lib/systemd/system/welled.service
+          test -f /lib/systemd/system/wmasterd.service
+          # the base images exclude /usr/share/man, so check the package contents
+          dpkg -L welled | grep -q /usr/share/man/man8/welled.8.gz
+      - name: Reinstall
+        run: |
+          apt-get install -y -q --reinstall ./debs/welled-*.deb ./debs/wmasterd-*.deb
+          dpkg -s welled wmasterd | grep -E '^Status: install ok installed'
+      - name: Remove
+        run: |
+          apt-get remove -y -q welled wmasterd
+          if dpkg -s welled 2>/dev/null | grep -q 'Status: install ok installed'; then exit 1; fi
+          for f in /bin/welled /bin/gelled /bin/gelled-ctrl /bin/wmasterd /lib/systemd/system/welled.service; do
+            if [ -e "$f" ]; then echo "left behind: $f"; exit 1; fi
+          done
+          # /etc/welled.conf is a conffile: kept on remove, deleted on purge
+          dpkg --purge welled wmasterd
+          test ! -e /etc/welled.conf
+
+  rpm-build:
+    name: Build .rpm (rockylinux:9)
+    runs-on: ubuntu-24.04
+    container: rockylinux:9
+    steps:
+      # gelled-gui (GTK3 + osm-gps-map) is not packaged in the RPM and is not built here
+      - name: Install dependencies
+        run: |
+          dnf install -y gcc make git rpm-build glibc-devel procps-ng pkgconf-pkg-config \
+            libnl3-devel glib2-devel libpng-devel libcurl-devel
+      - uses: actions/checkout@v4
+      - name: Build the package
+        run: make -C src rpm-x86_64-Linux
+      - name: Show package metadata
+        run: |
+          for f in dist/x86_64-Linux/*.rpm; do rpm -qpi "$f"; rpm -qpl "$f"; rpm -qpR "$f"; done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rpm
+          path: dist/x86_64-Linux/*.rpm
+          if-no-files-found: error
+
+  rpm-install:
+    name: Install .rpm (rockylinux:9)
+    needs: rpm-build
+    runs-on: ubuntu-24.04
+    # a clean image without any build dependencies, so the generated Requires must be complete
+    container: rockylinux:9
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: rpm
+          path: rpms
+      - name: Install
+        run: |
+          dnf install -y ./rpms/welled-*.rpm
+          rpm -q welled
+          for b in welled gelled gelled-ctrl; do
+            test -x "/bin/$b"
+            if ldd "/bin/$b" | grep 'not found'; then echo "$b has unresolved libraries"; exit 1; fi
+          done
+          test -f /etc/welled.conf
+          test -f /lib/systemd/system/welled.service
+          test -f /lib/systemd/system/gelled.path
+          # the base image installs with tsflags=nodocs, so check the package contents
+          rpm -ql welled | grep -q /usr/share/man/man8/welled.8.gz
+      - name: Reinstall
+        run: |
+          dnf reinstall -y ./rpms/welled-*.rpm
+          rpm -q welled
+          rpm -V welled
+      - name: Remove
+        run: |
+          rpm -e welled
+          if rpm -q welled; then exit 1; fi
+          for f in /bin/welled /bin/gelled /bin/gelled-ctrl /lib/systemd/system/welled.service /lib/systemd/system/gelled.path; do
+            if [ -e "$f" ]; then echo "left behind: $f"; exit 1; fi
+          done

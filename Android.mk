@@ -46,7 +46,7 @@ include $(BUILD_EXECUTABLE)
 include $(CLEAR_VARS)
 LOCAL_MODULE_TAGS := eng debug
 LOCAL_MODULE := gelled-ctrl
-welled_version := 2.2.1
+welled_version := 2.5.0
 VERSION_STR := $(welled_version)
 LOCAL_SRC_FILES := src/gelled-ctrl.c
 LOCAL_CFLAGS := -DVERSION_STR=\"$(VERSION_STR)\"  -D_ANDROID
