@@ -60,6 +60,7 @@
 #endif
 
 #include "wmasterd.h"
+#include "hexdump.h"
 #include "framing.h"
 #include "sockcompat.h"
 #include "vmci_sockets.h"
@@ -206,53 +207,6 @@ void print_debug(int level, char *format, ...)
 	}
 }
 
-/**
- *	@brief Display a hex dump of the passed buffer
- *	this function was pulled off the web somehwere... seems to throw a
- *	segfault when printing some of the netlink error message data
- *	@param addr - address of buffer
- *	@param len - size of buffer
- *	@return void - assumes success
- */
-void hex_dump(void *addr, int len)
-{
-	int i;
-	unsigned char buff[17];
-	unsigned char *pc;
-
-	pc = (unsigned char *)addr;
-
-	/* Process every byte in the data. */
-	for (i = 0; i < len; i++) {
-		/* Multiple of 16 means new line (with line offset). */
-		if ((i % 16) == 0) {
-			/* Just don't print ASCII for the zeroth line. */
-			if (i != 0)
-				printf("  %s\n", buff);
-			/* Output the offset. */
-			printf("  %04x ", i);
-		}
-
-		/* Now the hex code for the specific character. */
-		printf(" %02x", pc[i]);
-
-		/* And store a printable ASCII character for later. */
-		if ((pc[i] < 0x20) || (pc[i] > 0x7e))
-			buff[i % 16] = '.';
-		else
-			buff[i % 16] = pc[i];
-		buff[(i % 16) + 1] = '\0';
-	}
-
-	/* Pad out last line if not exactly 16 characters. */
-	while ((i % 16) != 0) {
-		printf("   ");
-		i++;
-	}
-
-	/* And print the final ASCII bit. */
-	printf("  %s\n", buff);
-}
 
 #ifndef _WIN32
 int get_mynetns(void)
@@ -503,7 +457,7 @@ options:
 			perror("ioctl: Cannot get local CID");
 			print_debug(LOG_ERR, "could not get local CID");
 		} else {
-			printf("CID: %u\n", cid);
+			printf("CID: %u\n", (unsigned int)cid);
 		}
 #endif
 	} else {

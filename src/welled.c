@@ -76,6 +76,7 @@
 
 #include "framing.h"
 #include "wmclient.h"
+#include "hexdump.h"
 #include "welled.h"
 #include "wmasterd.h"
 #include "ieee80211.h"
@@ -257,54 +258,6 @@ void print_debug(int level, char *format, ...)
 }
 
 
-/**
- *	@brief Display a hex dump of the passed buffer
- *	this function was pulled off the web somehwere... seems to throw a
- *	segfault when printing some of the netlink error message data. this
- *	is used for debugging and viewing contents of messages
- *	@param addr - address of buffer
- *	@param len - size of buffer
- *	@return void - assumes success
- */
-void hex_dump(void *addr, int len)
-{
-	int i;
-	unsigned char buff[17];
-	unsigned char *pc;
-
-	pc = (unsigned char *)addr;
-
-	/* Process every byte in the data. */
-	for (i = 0; i < len; i++) {
-		/* Multiple of 16 means new line (with line offset). */
-		if ((i % 16) == 0) {
-			/* Just don't print ASCII for the zeroth line. */
-			if (i != 0)
-				printf("  %s\n", buff);
-			/* Output the offset. */
-			printf("  %04x ", i);
-		}
-
-		/* Now the hex code for the specific character. */
-		printf(" %02x", pc[i]);
-
-		/* And store a printable ASCII character for later. */
-		if ((pc[i] < 0x20) || (pc[i] > 0x7e))
-			buff[i % 16] = '.';
-		else
-			buff[i % 16] = pc[i];
-		buff[(i % 16) + 1] = '\0';
-	}
-
-	/* Pad out last line if not exactly 16 characters. */
-	while ((i % 16) != 0) {
-		printf("   ");
-		i++;
-	}
-
-	/* And print the final ASCII bit. */
-	printf("  %s\n", buff);
-}
 
 /**
  *	@brief Frees all global memory allocated during runtime
@@ -761,7 +714,7 @@ void parse_nl_error_attr(struct nlattr *attr, int payload_len, int err)
 			if (verbose) {
 				printf("- HWSIM_ATTR_FLAGS:\n");
 				int flags = nla_get_u32(attr);
-				printf("- flags:      %u\n", flags);
+				printf("- flags:      %u\n", (unsigned int)flags);
 			}
 		} else if (attr->nla_type == HWSIM_ATTR_SIGNAL) {
 			if (verbose) {
@@ -791,7 +744,7 @@ void parse_nl_error_attr(struct nlattr *attr, int payload_len, int err)
                         int tx_info_flags = nla_get_u32(attr);
                         if (verbose) {
                                 printf("- HWSIM_ATTR_TX_INFO_FLAGS:\n");
-                                printf("- flags:      %u\n", tx_info_flags);
+                                printf("- flags:      %u\n", (unsigned int)tx_info_flags);
                         }
                 } else if (attr->nla_type == HWSIM_ATTR_PERM_ADDR) {
                         if (verbose) {
@@ -2114,7 +2067,7 @@ void recv_from_wmasterd(void)
 
 	if (verbose) {
 		printf("- signal: %d\n", signal);
-		printf("- freq: %d\n", freq);
+		printf("- freq: %u\n", freq);
 		printf("- rate_idx: %d\n", rate_idx);
 		printf("- loss: %f\n", loss);
 	}
@@ -2832,7 +2785,16 @@ static int list_interface_handler(struct nl_msg *msg, void *arg)
 		/* update existing node if name changed */
 		if (strncmp(node->name, ifname, strlen(ifname)) != 0) {
 			/* overwrite name */
-			strncpy(node->name, ifname, sizeof(node->name) + 1);
+			/* node->name is malloc'd to fit the old name, and
+			 * sizeof() on it is the size of a pointer: grow it */
+			char *newname = realloc(node->name, strlen(ifname) + 1);
+
+			if (!newname) {
+				print_debug(LOG_ERR, "cannot realloc name");
+				return NL_SKIP;
+			}
+			node->name = newname;
+			memcpy(node->name, ifname, strlen(ifname) + 1);
 			if (verbose) {
 				print_debug(LOG_DEBUG, "name changed");
 				list_device_nodes();

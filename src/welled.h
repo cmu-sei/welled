@@ -60,7 +60,6 @@ static struct {
 #include <netlink/netlink.h>
 
 void show_usage(int);
-void hex_dump(void *, int);
 void free_mem(void);
 void signal_handler(void);
 void set_all_rates_invalid(struct hwsim_tx_rate *);
