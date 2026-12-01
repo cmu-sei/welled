@@ -1567,6 +1567,10 @@ static void generate_ack_frame(uint32_t freq, struct ether_addr *src,
 
 	hdr11_size = sizeof(struct ieee80211_hdr);
 	hdr11 = (struct ieee80211_hdr *)malloc(hdr11_size);
+	if (!hdr11) {
+		print_debug(LOG_ERR, "cannot malloc ack frame");
+		return;
+	}
 	memset(hdr11, 0, hdr11_size);
 
 	hdr11->frame_control = IEEE80211_FTYPE_CTL | IEEE80211_STYPE_ACK;
@@ -2676,7 +2680,12 @@ static int list_interface_handler(struct nl_msg *msg, void *arg)
 
 		/* set name */
 		node->name = malloc(strlen(ifname) + 1);
-		strncpy(node->name, ifname, strlen(ifname) + 1);
+		if (!node->name) {
+			print_debug(LOG_ERR, "cannot malloc name");
+			free(node);
+			return NL_SKIP;
+		}
+		memcpy(node->name, ifname, strlen(ifname) + 1);
 
 		/* set wiphy */
 		node->wiphy = wiphy;
@@ -2910,12 +2919,18 @@ int get_mynetns(void)
 {
 	char *nspath = "/proc/self/ns/net";
 	char *pathbuf = calloc(256, 1);
-	int len = readlink(nspath, pathbuf, 256);
+	int len;
+
+	if (!pathbuf)
+		return -1;
+	len = readlink(nspath, pathbuf, 256);
 	if (len < 0) {
 		perror("readlink");
+		free(pathbuf);
 		return -1;
 	}
 	if (sscanf(pathbuf, "net:[%ld]", &mynetns) < 0) {
+		free(pathbuf);
 		perror("sscanf");
 		return -1;
 	}
