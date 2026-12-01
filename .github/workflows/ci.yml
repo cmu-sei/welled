@@ -251,3 +251,19 @@ jobs:
           for f in /bin/welled /bin/gelled /bin/gelled-ctrl /lib/systemd/system/welled.service /lib/systemd/system/gelled.path; do
             if [ -e "$f" ]; then echo "left behind: $f"; exit 1; fi
           done
+
+  # wmasterd for Windows (static, no extra libraries). gelled needs libpng and libcurl
+  # built for mingw, which the distribution does not ship, so it is not built here.
+  windows-wmasterd:
+    name: Build wmasterd for Windows (mingw)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the cross compiler
+        run: sudo apt-get update -q && sudo apt-get install -y -q gcc-mingw-w64-x86-64
+      - name: Build
+        run: make -C src wmasterd-x86_64-w64-mingw32
+      - name: Check the executable
+        run: |
+          test -f bin/wmasterd-x86_64-w64-mingw32.exe
+          file bin/wmasterd-x86_64-w64-mingw32.exe | grep -q 'PE32+'
