@@ -965,12 +965,18 @@ int get_mynetns(void)
 {
 	char *nspath = "/proc/self/ns/net";
 	char *pathbuf = calloc(256, 1);
-	int len = readlink(nspath, pathbuf, 256);
+	int len;
+
+	if (!pathbuf)
+		return -1;
+	len = readlink(nspath, pathbuf, 256);
 	if (len < 0) {
 		perror("readlink");
+		free(pathbuf);
 		return -1;
 	}
 	if (sscanf(pathbuf, "net:[%ld]", &mynetns) < 0) {
+		free(pathbuf);
 		perror("sscanf");
 		return -1;
 	}

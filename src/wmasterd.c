@@ -427,7 +427,7 @@ void update_cache_file_info(struct client *node)
 	struct in_addr ip;
 	char ip_address[16];
 	int radio_id;
-	struct in_addr ipmatch;
+	struct in_addr ipmatch = { 0 };
 
 	if (node == NULL)
 		return;
@@ -512,13 +512,13 @@ void update_cache_file_info(struct client *node)
  *  remove newline from a line of text to print better on console
  *  @param str - string to be modified
 */
-void remove_newline(char *str) {
-    int len = strnlen(str, 1024);
-    if (len > 0 && str[len - 1] == '\n') {
-	str[len - 1] = '\0';
-    } else {
-		printf("last char is '%c", str[len - 1]);
-	}
+void remove_newline(char *str)
+{
+	size_t len = strnlen(str, 1024);
+
+	/* str[len - 1] on an empty string reads before the buffer */
+	if (len > 0 && str[len - 1] == '\n')
+		str[len - 1] = '\0';
 }
 
 /**
@@ -536,7 +536,7 @@ void update_cache_file_location(struct client *node)
 	char ip_address[16];
 	struct in_addr ip;
 	int radio_id;
-	struct in_addr ipmatch;
+	struct in_addr ipmatch = { 0 };
 
 	if (node == NULL)
 		return;
@@ -1786,7 +1786,7 @@ void get_vm_info(unsigned int srchost, char *room, char *name, char *uuid)
 		/* continue if room found or first line of output */
 		if (strncmp(line, "Total", 5) == 0)
 			continue;
-		line[strnlen(line, 1024) - 1] = '\0';
+		remove_newline(line);	/* this wrote line[-1] on an empty line */
 		snprintf(vmx, 1024, "\"%s\"", line);
 		if (parse_vmx(vmx, srchost, room, name, uuid))
 			room_found = 1;
@@ -2331,6 +2331,10 @@ void send_to_hosts(char *buf, int bytes, char *room)
 
 	/* create packet data */
 	buffer = malloc(bytes + UUID_LEN);
+	if (!buffer) {
+		print_debug(LOG_ERR, "cannot malloc relay buffer");
+		return;
+	}
 	memcpy(buffer, buf, bytes);
 	snprintf(temp, UUID_LEN + 1, ":%s", room);
 	memcpy(buffer + bytes, temp, UUID_LEN);
@@ -2613,15 +2617,17 @@ void *recv_from_hosts(void *arg)
 		if (bytes < 0)
 			continue;
 
-		inet_ntop(AF_INET, &cliaddr.sin_addr, src_host, addrlen);
+		inet_ntop(AF_INET, &cliaddr.sin_addr, src_host, sizeof(src_host));
 		if (verbose) {
-			print_debug(LOG_DEBUG, "recv %5d bytes from src host: %d",
+			print_debug(LOG_DEBUG, "recv %5d bytes from src host: %s",
 				bytes, src_host);
 		}
 		/* message = payload + room (UUID_LEN bytes, see send_to_hosts) */
 		if (bytes <= UUID_LEN)
 			continue;
 		bytes -= UUID_LEN;
+		/* relay_to_nodes() reads address and radio_id to skip the sender */
+		memset(&node, 0, sizeof(node));
 		memcpy(node.room, buf + bytes, UUID_LEN);
 		node.room[UUID_LEN - 1] = '\0';
 		buffer = malloc(bytes);
@@ -2635,9 +2641,10 @@ void *recv_from_hosts(void *arg)
 		pthread_mutex_unlock(&list_mutex);
 
 		/* cleanup */
-		close(sockfd);
 		free(buffer);
 	}
+
+	close(sockfd);
 	return ((void *)0);
 }
 #endif
