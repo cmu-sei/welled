@@ -41,13 +41,13 @@
 #include <fcntl.h>
 #include <dirent.h>
 
+/* errno.h declares errno itself; the asm-generic headers only define the E*
+ * constants, so including them instead left errno undeclared on Android. */
+#include <errno.h>
+
 #ifdef _ANDROID
-#include <asm-generic/errno-base.h>
-#include <asm-generic/errno.h>
 #include <sys/socket.h>
 #include <linux/if.h>
-#else
-#include <errno.h>
 #endif
 
 #include <netlink/netlink.h>
@@ -2391,7 +2391,14 @@ void process_event(int fd)
 	char buf[IFLIST_REPLY_BUFFER];
 	struct iovec iov = { buf, sizeof(buf) };
 	struct sockaddr_nl snl;
-	struct msghdr msg = { (void *)&snl, sizeof(snl), &iov, 1, NULL, 0, 0 };
+	/* designated initializers: the member order of struct msghdr is not
+	 * portable (musl has padding members between them) */
+	struct msghdr msg = {
+		.msg_name = (void *)&snl,
+		.msg_namelen = sizeof(snl),
+		.msg_iov = &iov,
+		.msg_iovlen = 1,
+	};
 	struct nlmsghdr *h;
 
 	/* read the waiting message */
