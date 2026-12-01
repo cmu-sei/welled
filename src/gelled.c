@@ -69,10 +69,9 @@
 #include <fcntl.h>
 
 #include "wmasterd.h"
-#ifndef _WIN32
 #include "framing.h"
 #include "wmclient.h"
-#endif
+#include "sockcompat.h"
 
 /* Address used to send frames to wmasterd */
 #ifndef VMADDR_CID_HOST
@@ -724,18 +723,7 @@ void process_rmc(char *line)
  */
 static int send_to_wmasterd(const void *msg, int len)
 {
-#ifndef _WIN32
 	return wm_send(msg, len);
-#else
-	if (vsock) {
-		return sendto(sockfd, msg, len, 0,
-				(struct sockaddr *)&servaddr_vm,
-				sizeof(struct sockaddr));
-	}
-	return sendto(sockfd, msg, len, 0,
-			(struct sockaddr *)&servaddr_in,
-			sizeof(struct sockaddr));
-#endif
 }
 
 void send_notification(int radio_id, int netnsid, int cmd)
@@ -807,12 +795,9 @@ void recv_from_master(void)
 #endif
 
 	/* receive packets from wmasterd */
-#ifndef _WIN32
 	if (stream) {
 		bytes = wm_recv(buf, BUFF_LEN);
-	} else
-#endif
-	if (vsock) {
+	} else if (vsock) {
 		bytes = recvfrom(myservfd, (char *)buf, BUFF_LEN, 0,
 				(struct sockaddr *)&cliaddr_vm, &addrlen);
 	} else {
@@ -1072,10 +1057,6 @@ int main(int argc, char *argv[])
 			break;
 		case 't':
 			if (strcmp(optarg, "stream") == 0) {
-#ifdef _WIN32
-				printf("gelled: the stream transport is not supported on Windows\n");
-				_exit(EXIT_FAILURE);
-#endif
 				stream = 1;
 			} else if (strcmp(optarg, "dgram") == 0) {
 				stream = 0;
@@ -1229,7 +1210,6 @@ int main(int argc, char *argv[])
 	servaddr_in.sin_family = AF_INET;
 
 	/* setup socket to send data */
-#ifndef _WIN32
 	if (stream) {
 		/* one connection both ways; if wmasterd is not up yet, the receive
 		 * loop keeps trying */
@@ -1240,7 +1220,6 @@ int main(int argc, char *argv[])
 		}
 		goto socket_ready;
 	}
-#endif
 	if (vsock) {
 		sockfd = socket(af, SOCK_DGRAM, 0);
 	} else {
@@ -1283,9 +1262,7 @@ int main(int argc, char *argv[])
 		_exit(EXIT_FAILURE);
 	}
 
-#ifndef _WIN32
 socket_ready:
-#endif
 	/* send up notification to wmasterd */
 	send_notification(radio_id, mynetns, WMASTERD_ADD);
 

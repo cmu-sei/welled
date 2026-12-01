@@ -11,8 +11,14 @@
 #ifndef WMCLIENT_H
 #define WMCLIENT_H
 
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include "vmci_sockets.h"
+#else
 #include <netinet/in.h>
 #include <linux/vm_sockets.h>
+#endif
 
 /** use a stream transport instead of datagrams */
 extern int stream;

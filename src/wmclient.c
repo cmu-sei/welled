@@ -1,18 +1,21 @@
 /* Client side of the stream transport to wmasterd; see wmclient.h. */
-#ifndef _WIN32
-#include <errno.h>
-#include <syslog.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#define LOG_ERR		3	/* values from syslog.h, which Windows lacks */
+#define LOG_NOTICE	5
+#else
+#include <syslog.h>
 #include <sys/socket.h>
-#include <sys/time.h>
 #include <netinet/in.h>
-#include <netinet/tcp.h>
-#include <unistd.h>
+#endif
 #include "framing.h"
 #include "wmclient.h"
+#include "sockcompat.h"
 
 extern void print_debug(int level, char *format, ...);
 
@@ -30,12 +33,11 @@ static pthread_mutex_t wm_stream_lock = PTHREAD_MUTEX_INITIALIZER;
  */
 int wm_connect(void)
 {
-	struct timeval tv;
 	int fd;
 	int ret;
 
 	if (sockfd > 0) {
-		close(sockfd);
+		sock_close(sockfd);
 	}
 	sockfd = -1;
 	myservfd = -1;
@@ -48,22 +50,13 @@ int wm_connect(void)
 		return -1;
 	}
 	/* writes and reads must not block the frame path forever */
-	tv.tv_sec = 1;
-	tv.tv_usec = 0;
-	setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
-	setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+	sock_set_timeout(fd, SO_SNDTIMEO, 1);
+	sock_set_timeout(fd, SO_RCVTIMEO, 1);
 	if (!vsock) {
 		/* small frames must not wait for Nagle's algorithm (tens of ms) */
-		int one = 1;
-
-		setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+		sock_set_int(fd, IPPROTO_TCP, TCP_NODELAY, 1);
 		/* notice a wmasterd that vanished without closing */
-		setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &one, sizeof(one));
-		one = 10;
-		setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, &one, sizeof(one));
-		setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, &one, sizeof(one));
-		one = 3;
-		setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &one, sizeof(one));
+		sock_set_keepalive(fd, 10, 10);
 	}
 	if (vsock) {
 		ret = connect(fd, (struct sockaddr *)&servaddr_vm, sizeof(servaddr_vm));
@@ -71,7 +64,7 @@ int wm_connect(void)
 		ret = connect(fd, (struct sockaddr *)&servaddr_in, sizeof(servaddr_in));
 	}
 	if (ret < 0) {
-		close(fd);
+		sock_close(fd);
 		return -1;
 	}
 	sockfd = fd;
@@ -109,7 +102,7 @@ int wm_send(const void *msg, int len)
 	if (n == 0 || sockfd < 0) {
 		sent = -1;
 	} else {
-		sent = send(sockfd, out, n, MSG_NOSIGNAL);
+		sent = send(sockfd, (const char *)out, n, MSG_NOSIGNAL);
 		if (sent != (ssize_t)n) {
 			/* a partial frame would desynchronize the stream: make the
 			 * receive thread see the end of the connection and reconnect */
@@ -155,7 +148,7 @@ int wm_recv(char *buf, int cap)
 		fd = sockfd;
 		if (fd < 0 && wm_connect() < 0) {
 			pthread_mutex_unlock(&wm_stream_lock);
-			sleep(1);	/* wmasterd not reachable: retry */
+			sock_sleep_ms(1000);	/* wmasterd not reachable: retry */
 			return -1;
 		}
 		fd = sockfd;
@@ -167,20 +160,19 @@ int wm_recv(char *buf, int cap)
 				return -1;
 			continue;
 		}
-		if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR))
+		if (r < 0 && (sock_would_block() || sock_interrupted()))
 			return -1;
 
 		/* end of stream or error: reconnect */
 		print_debug(LOG_NOTICE, "connection to wmasterd lost");
 		pthread_mutex_lock(&wm_stream_lock);
 		if (sockfd == fd) {
-			close(sockfd);
+			sock_close(sockfd);
 			sockfd = -1;
 			myservfd = -1;
 		}
 		pthread_mutex_unlock(&wm_stream_lock);
-		sleep(1);
+		sock_sleep_ms(1000);
 		return -1;
 	}
 }
-#endif
