@@ -37,7 +37,10 @@ welled_version := 2.5.0
 VERSION_STR := $(welled_version)
 LOCAL_SRC_FILES := \
 	src/welled.c \
-	src/nodes.c
+	src/nodes.c \
+	src/framing.c \
+	src/hexdump.c \
+	src/wmclient.c
 LOCAL_C_INCLUDES := external/libnl/include/
 LOCAL_LDLIBS := -lnl
 LOCAL_CFLAGS := -DVERSION_STR=\"$(VERSION_STR)\"  -D_ANDROID
@@ -48,7 +51,10 @@ LOCAL_MODULE_TAGS := eng debug
 LOCAL_MODULE := gelled-ctrl
 welled_version := 2.5.0
 VERSION_STR := $(welled_version)
-LOCAL_SRC_FILES := src/gelled-ctrl.c
+LOCAL_SRC_FILES := \
+	src/gelled-ctrl.c \
+	src/framing.c \
+	src/hexdump.c
 LOCAL_CFLAGS := -DVERSION_STR=\"$(VERSION_STR)\"  -D_ANDROID
 include $(BUILD_EXECUTABLE)
 
