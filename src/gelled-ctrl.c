@@ -157,7 +157,8 @@ void print_debug(int level, char *format, ...)
 
 	va_list args;
 	va_start(args, format);
-	vsprintf(buffer, format, args);
+	/* vsprintf() into a fixed buffer overflows on a long message */
+	vsnprintf(buffer, sizeof(buffer), format, args);
 	va_end(args);
 
 	char *lev;

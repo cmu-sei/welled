@@ -272,7 +272,8 @@ void print_debug(int level, char *format, ...)
 
 	va_list args;
 	va_start(args, format);
-	vsprintf(buffer, format, args);
+	/* vsprintf() into a fixed buffer overflows on a long message */
+	vsnprintf(buffer, sizeof(buffer), format, args);
 	va_end(args);
 
 	char *lev;
@@ -2952,6 +2953,10 @@ static void process_welled_message(char *buf, int bytes, unsigned int src_addr, 
  */
 int main(int argc, char *argv[])
 {
+	/* line buffered, so a redirected log keeps the last lines when the
+	 * program is killed or _exit()s (which does not flush) */
+	setvbuf(stdout, NULL, _IOLBF, 0);
+
 	int opt;
 	int cid;
 	int port;
