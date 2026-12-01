@@ -77,6 +77,7 @@
   #define sock_error perror
 #endif
 
+#include "hexdump.h"
 #include "framing.h"
 #include "sockcompat.h"
 
@@ -428,14 +429,14 @@ void update_cache_file_info(struct client *node)
 	int radio_id;
 	struct in_addr ipmatch;
 
-	address = node->address;
-	ip.s_addr = node->address;
-
 	if (node == NULL)
 		return;
 
 	if (!cache)
 		return;
+
+	address = node->address;
+	ip.s_addr = node->address;
 
 	pthread_mutex_lock(&file_mutex);
 
@@ -447,7 +448,7 @@ void update_cache_file_info(struct client *node)
 		if (vsock) {
 			ret = sscanf(buf, "%u %d", &address, &radio_id);
 		} else {
-			ret = sscanf(buf, "%s %d", ip_address, &radio_id);
+			ret = sscanf(buf, "%15s %d", ip_address, &radio_id);
 			inet_pton(AF_INET, ip_address, &ipmatch);
 		}
 		// TODO handle ip.. should this not look for 2?
@@ -537,14 +538,14 @@ void update_cache_file_location(struct client *node)
 	int radio_id;
 	struct in_addr ipmatch;
 
-	address = node->address;
-	ip.s_addr = node->address;
+	if (node == NULL)
+		return;
 
 	if (!cache)
 		return;
 
-	if (node == NULL)
-		return;
+	address = node->address;
+	ip.s_addr = node->address;
 
 	pthread_mutex_lock(&file_mutex);
 
@@ -556,7 +557,7 @@ void update_cache_file_location(struct client *node)
 		if (vsock) {
 			ret = sscanf(buf, "%u %d", &address, &radio_id);
 		} else {
-			ret = sscanf(buf, "%s %d", ip_address, &radio_id);
+			ret = sscanf(buf, "%15s %d", ip_address, &radio_id);
 			inet_pton(AF_INET, ip_address, &ipmatch);
 		}
 		if (ret != 2) {
@@ -1902,10 +1903,10 @@ void add_node(unsigned int srchost, char *vm_room, char *vm_name, char *uuid, in
 			memset(room, 0, UUID_LEN);
 			memset(ip_address, 0, sizeof(ip_address));
 			if (vsock) {
-				ret = sscanf(buf, "%u %d %s %lf %lf %lf %lf %lf %lf %s",
+				ret = sscanf(buf, "%u %d %36s %lf %lf %lf %lf %lf %lf %1023s",
 						&address, &radio_id, room, &lat, &lon, &alt, &sog, &cog, &pit, name);
 			} else {
-				ret = sscanf(buf, "%s %d %s %lf %lf %lf %lf %lf %lf %s",
+				ret = sscanf(buf, "%15s %d %36s %lf %lf %lf %lf %lf %lf %1023s",
 						ip_address, &radio_id, room, &lat, &lon, &alt, &sog, &cog, &pit, name);
 			}
 			remove_newline(buf);
@@ -2314,53 +2315,6 @@ void remove_node(unsigned int dsthost, int radio_id)
 	}
 }
 
-/**
- *      @brief Display a hex dump of the passed buffer
- *      this function was pulled off the web somehwere... seems to throw a
- *      segfault when printing some of the netlink error message data
- *      @param addr - address of buffer
- *      @param len - size of buffer
- *      @return void - assumes success
- */
-void hex_dump(void *addr, int len)
-{
-	int i;
-	unsigned char buff[17];
-	unsigned char *pc;
-
-	pc = (unsigned char *)addr;
-
-	/* loop through all bytes */
-	for (i = 0; i < len; i++) {
-		/* new line every 16 bytes */
-		if ((i % 16) == 0) {
-			/* dont print ascii for the zeroth line */
-			if (i != 0)
-				printf("  %s\n", buff);
-			/* print offset */
-			printf("  %04x ", i);
-		}
-
-		/* print the hex for the byte */
-		printf(" %02x", pc[i]);
-
-		/* store ASCII character for later */
-		if ((pc[i] < 0x20) || (pc[i] > 0x7e))
-			buff[i % 16] = '.';
-		else
-			buff[i % 16] = pc[i];
-		buff[(i % 16) + 1] = '\0';
-	}
-
-	/* pad out last line if not exactly 16 bytes */
-	while ((i % 16) != 0) {
-		printf("   ");
-		i++;
-	}
-
-	/* print final ASCII byte */
-	printf("  %s\n", buff);
-}
 
 #ifndef _WIN32
 void send_to_hosts(char *buf, int bytes, char *room)

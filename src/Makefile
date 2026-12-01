@@ -137,8 +137,9 @@ welled:
 	$(CC) welled.c -c $(LDFLAGS) $(CFLAGS)
 	$(CC) nodes.c -c $(LDFLAGS) $(CFLAGS)
 	$(CC) framing.c -c $(LDFLAGS) $(CFLAGS)
+	$(CC) hexdump.c -c $(LDFLAGS) $(CFLAGS)
 	$(CC) wmclient.c -c $(LDFLAGS) $(CFLAGS)
-	$(CC) -o $(OUTDIR)/welled welled.o nodes.o framing.o wmclient.o $(LDFLAGS) -lnl-route-3 -lm
+	$(CC) -o $(OUTDIR)/welled welled.o nodes.o framing.o wmclient.o hexdump.o $(LDFLAGS) -lnl-route-3 -lm
 	mkdir -p ../dist/x86_64-Linux/
 	cp $(OUTDIR)/welled ../dist/x86_64-Linux/
 
@@ -147,8 +148,9 @@ welled-x86_64-Linux-vyos:
 	$(CC) welled.c -c $(LDFLAGS) $(CFLAGS) -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0
 	$(CC) nodes.c -c $(LDFLAGS) $(CFLAGS)
 	$(CC) framing.c -c $(LDFLAGS) $(CFLAGS)
+	$(CC) hexdump.c -c $(LDFLAGS) $(CFLAGS)
 	$(CC) wmclient.c -c $(LDFLAGS) $(CFLAGS)
-	$(CC) -o $(OUTDIR)/welled welled.o nodes.o framing.o wmclient.o $(LDFLAGS) -lnl-route-3 -lm -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0
+	$(CC) -o $(OUTDIR)/welled welled.o nodes.o framing.o wmclient.o hexdump.o $(LDFLAGS) -lnl-route-3 -lm -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0
 	mkdir -p ../dist/x86_64-Linux-vyos/
 	cp $(OUTDIR)/welled ../dist/x86_64-Linux-vyos/
 
@@ -157,32 +159,36 @@ welled-i486-openwrt-linux-uclibc:
 	$(CC) welled.c -c $(LDFLAGS) $(CFLAGS) -DAF_VSOCK=40 -D_OPENWRT
 	$(CC) nodes.c -c $(LDFLAGS) $(CFLAGS)
 	$(CC) framing.c -c $(LDFLAGS) $(CFLAGS)
+	$(CC) hexdump.c -c $(LDFLAGS) $(CFLAGS)
 	$(CC) wmclient.c -c $(LDFLAGS) $(CFLAGS)
-	$(CC) -o $(OUTDIR)/welled welled.o nodes.o framing.o wmclient.o $(LDFLAGS) -lnl-route-3 -lm
+	$(CC) -o $(OUTDIR)/welled welled.o nodes.o framing.o wmclient.o hexdump.o $(LDFLAGS) -lnl-route-3 -lm
 
 welled-i486-openwrt-linux-musl:
 	mkdir -p $(OUTDIR)
 	$(CC) welled.c -c $(LDFLAGS) $(CFLAGS) -DAF_VSOCK=40 -D_OPENWRT
 	$(CC) nodes.c -c $(LDFLAGS) $(CFLAGS)
 	$(CC) framing.c -c $(LDFLAGS) $(CFLAGS)
+	$(CC) hexdump.c -c $(LDFLAGS) $(CFLAGS)
 	$(CC) wmclient.c -c $(LDFLAGS) $(CFLAGS)
-	$(CC) -o $(OUTDIR)/welled welled.o nodes.o framing.o wmclient.o $(LDFLAGS) -lnl-route-3 -lm
+	$(CC) -o $(OUTDIR)/welled welled.o nodes.o framing.o wmclient.o hexdump.o $(LDFLAGS) -lnl-route-3 -lm
 
 welled-x86_64-openwrt-linux-uclibc:
 	mkdir -p $(OUTDIR)
 	$(CC) welled.c -c $(LDFLAGS) $(CFLAGS) -DAF_VSOCK=40 -D_OPENWRT
 	$(CC) nodes.c -c $(LDFLAGS) $(CFLAGS)
 	$(CC) framing.c -c $(LDFLAGS) $(CFLAGS)
+	$(CC) hexdump.c -c $(LDFLAGS) $(CFLAGS)
 	$(CC) wmclient.c -c $(LDFLAGS) $(CFLAGS)
-	$(CC) -o $(OUTDIR)/welled welled.o nodes.o framing.o wmclient.o $(LDFLAGS) -lnl-route-3 -lm
+	$(CC) -o $(OUTDIR)/welled welled.o nodes.o framing.o wmclient.o hexdump.o $(LDFLAGS) -lnl-route-3 -lm
 
 welled-x86_64-openwrt-linux-musl:
 	mkdir -p $(OUTDIR)
 	$(CC) welled.c -c $(LDFLAGS) $(CFLAGS) -DAF_VSOCK=40 -D_OPENWRT
 	$(CC) nodes.c -c $(LDFLAGS) $(CFLAGS)
 	$(CC) framing.c -c $(LDFLAGS) $(CFLAGS)
+	$(CC) hexdump.c -c $(LDFLAGS) $(CFLAGS)
 	$(CC) wmclient.c -c $(LDFLAGS) $(CFLAGS)
-	$(CC) -o $(OUTDIR)/welled welled.o nodes.o framing.o wmclient.o $(LDFLAGS) -lnl-route-3 -lm
+	$(CC) -o $(OUTDIR)/welled welled.o nodes.o framing.o wmclient.o hexdump.o $(LDFLAGS) -lnl-route-3 -lm
 
 # default is 64 bit
 gelled-gui:
@@ -200,35 +206,35 @@ gelled-gui:
 # default is 64 bit
 gelled-ctrl:
 	mkdir -p $(OUTDIR)
-	$(CC) -o $(OUTDIR)/gelled-ctrl gelled-ctrl.c framing.c -DVERSION_STR=$(VERSION_STR) `pkg-config --cflags --libs glib-2.0`
+	$(CC) -o $(OUTDIR)/gelled-ctrl gelled-ctrl.c framing.c hexdump.c -DVERSION_STR=$(VERSION_STR) `pkg-config --cflags --libs glib-2.0`
 	mkdir -p ../dist/x86_64-Linux
 	cp $(OUTDIR)/gelled-ctrl ../dist/x86_64-Linux/
 
 gelled-ctrl-x86_64-Linux-vyos:
 	mkdir -p $(OUTDIR)
-	$(CC) -o $(OUTDIR)/gelled-ctrl gelled-ctrl.c framing.c -DVERSION_STR=$(VERSION_STR) `pkg-config --cflags --libs glib-2.0` -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0
+	$(CC) -o $(OUTDIR)/gelled-ctrl gelled-ctrl.c framing.c hexdump.c -DVERSION_STR=$(VERSION_STR) `pkg-config --cflags --libs glib-2.0` -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0
 	mkdir -p ../dist/x86_64-Linux
 	cp $(OUTDIR)/gelled-ctrl ../dist/x86_64-Linux/
 
 gelled-ctrl-i486-openwrt-linux-uclibc:
 	mkdir -p $(OUTDIR)
-	$(CC) -o $(OUTDIR)/gelled-ctrl gelled-ctrl.c framing.c -DVERSION_STR=$(VERSION_STR) `pkg-config --cflags --libs glib-2.0`
+	$(CC) -o $(OUTDIR)/gelled-ctrl gelled-ctrl.c framing.c hexdump.c -DVERSION_STR=$(VERSION_STR) `pkg-config --cflags --libs glib-2.0`
 
 gelled-ctrl-i486-openwrt-linux-musl:
 	mkdir -p $(OUTDIR)
-	$(CC) -o $(OUTDIR)/gelled-ctrl gelled-ctrl.c framing.c -DVERSION_STR=$(VERSION_STR) `pkg-config --cflags --libs glib-2.0`
+	$(CC) -o $(OUTDIR)/gelled-ctrl gelled-ctrl.c framing.c hexdump.c -DVERSION_STR=$(VERSION_STR) `pkg-config --cflags --libs glib-2.0`
 
 gelled-ctrl-x86_64-openwrt-linux-uclibc:
 	mkdir -p $(OUTDIR)
-	$(CC) -o $(OUTDIR)/gelled-ctrl gelled-ctrl.c framing.c -DVERSION_STR=$(VERSION_STR) `pkg-config --cflags --libs glib-2.0`
+	$(CC) -o $(OUTDIR)/gelled-ctrl gelled-ctrl.c framing.c hexdump.c -DVERSION_STR=$(VERSION_STR) `pkg-config --cflags --libs glib-2.0`
 
 gelled-ctrl-x86_64-openwrt-linux-musl:
 	mkdir -p $(OUTDIR)
-	$(CC) -o $(OUTDIR)/gelled-ctrl gelled-ctrl.c framing.c -DVERSION_STR=$(VERSION_STR) `pkg-config --cflags --libs glib-2.0`
+	$(CC) -o $(OUTDIR)/gelled-ctrl gelled-ctrl.c framing.c hexdump.c -DVERSION_STR=$(VERSION_STR) `pkg-config --cflags --libs glib-2.0`
 
 gelled-ctrl-x86_64-w64-mingw32:
 	mkdir -p $(OUTDIR)
-	$(CC) -o $(OUTDIR)/$@ gelled-ctrl.c framing.c -I/usr/x86_64-w64-mingw32/sys-root/mingw/include/glib-2.0/include -I/usr/x86_64-w64-mingw32/sys-root/mingw/include/glib-2.0 -I/usr/x86_64-w64-mingw32/sys-root/mingw/lib/glib-2.0/include/ -DVERSION_STR=$(VERSION_STR) -L/usr/x86_64-w64-mingw32/sys-root/mingw/lib -g -D_POSIX -static -lglib-2.0 -lole32 -lwinmm -lintl -fstack-protector -lws2_32 -luuid
+	$(CC) -o $(OUTDIR)/$@ gelled-ctrl.c framing.c hexdump.c -I/usr/x86_64-w64-mingw32/sys-root/mingw/include/glib-2.0/include -I/usr/x86_64-w64-mingw32/sys-root/mingw/include/glib-2.0 -I/usr/x86_64-w64-mingw32/sys-root/mingw/lib/glib-2.0/include/ -DVERSION_STR=$(VERSION_STR) -L/usr/x86_64-w64-mingw32/sys-root/mingw/lib -g -D_POSIX -static -lglib-2.0 -lole32 -lwinmm -lintl -fstack-protector -lws2_32 -luuid
 	mkdir -p ../dist/x86_64-w64-mingw32/
 	cp $(OUTDIR)/$@.exe ../dist/x86_64-w64-mingw32/
 
@@ -248,20 +254,20 @@ gelled-x86_64-w64-mingw32:
 # default is 64 bit
 wmasterd:
 	mkdir -p $(OUTDIR)
-	$(CC) -o $(OUTDIR)/wmasterd wmasterd.c framing.c $(CFLAGS) -lm -lpthread
+	$(CC) -o $(OUTDIR)/wmasterd wmasterd.c framing.c hexdump.c $(CFLAGS) -lm -lpthread
 	mkdir -p ../dist/x86_64-Linux
 	cp $(OUTDIR)/wmasterd ../dist/x86_64-Linux/
 
 # differs because of older libc version
 wmasterd-esx:
 	mkdir -p $(OUTDIR)
-	$(CC) -o $(OUTDIR)/$@ wmasterd.c framing.c $(CFLAGS) -D_ESX -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -lm -lpthread
+	$(CC) -o $(OUTDIR)/$@ wmasterd.c framing.c hexdump.c $(CFLAGS) -D_ESX -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -lm -lpthread
 	mkdir -p ../dist/esx
 	cp $(OUTDIR)/$@ ../dist/esx/wmasterd
 
 wmasterd-x86_64-w64-mingw32:
 	mkdir -p $(OUTDIR)
-	$(CC) -o $(OUTDIR)/$@ wmasterd.c framing.c windows_error.c -DVERSION_STR=$(VERSION_STR) -g -D_POSIX -static -lpthread -lws2_32
+	$(CC) -o $(OUTDIR)/$@ wmasterd.c framing.c hexdump.c windows_error.c -DVERSION_STR=$(VERSION_STR) -g -D_POSIX -static -lpthread -lws2_32
 	mkdir -p ../dist/x86_64-w64-mingw32/
 	cp $(OUTDIR)/wmasterd-x86_64-w64-mingw32* ../dist/x86_64-w64-mingw32/
 
