@@ -277,6 +277,59 @@ TEST(test_gelled_ctrl_moves_a_node_over_the_stream)
 	frame_reader_free(&rg);
 }
 
+/* The -b host-to-host relay: a packet from another wmasterd host (payload plus
+ * a room, see send_to_hosts) must be delivered to this host's nodes. */
+TEST(test_host_relay_delivers_to_nodes)
+{
+	int c = dial();
+	struct frame_reader rc;
+	char got[2048];
+	char packet[512];
+	struct message_hdr hdr = {};
+	struct sockaddr_in to = { .sin_family = AF_INET, .sin_port = htons(2018) };
+	int u, n, plen;
+
+	frame_reader_init(&rc);
+	send_welled(c, 30, WMASTERD_UPDATE, "", 0, 1000);
+	usleep(200000);
+
+	/* build what another wmasterd would send: message, then UUID_LEN of room */
+	memcpy(hdr.name, "welled", 6);
+	hdr.src_radio_id = 31;		/* a radio this host does not have */
+	hdr.cmd = WMASTERD_FRAME;
+	hdr.len = sizeof(hdr) + 9;
+	memcpy(packet, &hdr, sizeof(hdr));
+	memcpy(packet + sizeof(hdr), "relayed!!", 9);
+	plen = sizeof(hdr) + 9;
+	memset(packet + plen, 0, UUID_LEN);
+	packet[plen] = '0';		/* the default room */
+
+	u = socket(AF_INET, SOCK_DGRAM, 0);
+	inet_pton(AF_INET, "127.0.0.1", &to.sin_addr);
+	CHECK(sendto(u, packet, plen + UUID_LEN, 0, (struct sockaddr *)&to, sizeof(to)) > 0,
+			"relay packet sent to port 2018");
+
+	n = recv_frame(c, &rc, got, sizeof(got));
+	CHECK(n == plen, "node received the relayed frame: %d bytes, want %d", n, plen);
+	if (n == plen)
+		CHECK(memcmp(got + sizeof(struct message_hdr), "relayed!!", 9) == 0,
+				"relayed payload intact");
+
+	/* a packet no longer than the room field must be ignored, not relayed */
+	CHECK(sendto(u, packet, UUID_LEN, 0, (struct sockaddr *)&to, sizeof(to)) > 0, "short packet sent");
+	usleep(300000);
+	CHECK(recv_frame(c, &rc, got, sizeof(got)) == 0, "short packet was ignored");
+
+	/* and the relay must still work afterwards (it used to close its socket) */
+	CHECK(sendto(u, packet, plen + UUID_LEN, 0, (struct sockaddr *)&to, sizeof(to)) > 0, "second packet sent");
+	n = recv_frame(c, &rc, got, sizeof(got));
+	CHECK(n == plen, "relay still works after the first packet: %d bytes", n);
+
+	close(u);
+	close(c);
+	frame_reader_free(&rc);
+}
+
 int main(int argc, char **argv)
 {
 	if (argc < 2) {
@@ -290,5 +343,6 @@ int main(int argc, char **argv)
 	RUN(test_peer_disconnect_is_survived);
 	RUN(test_gelled_gets_nmea_and_no_radio_frames);
 	RUN(test_gelled_ctrl_moves_a_node_over_the_stream);
+	RUN(test_host_relay_delivers_to_nodes);
 	return DONE();
 }
