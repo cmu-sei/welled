@@ -71,6 +71,7 @@
   #include <sys/wait.h>
   #include <sys/utsname.h>
   #include <net/if.h>
+  #include <ifaddrs.h>
   #include <sys/ioctl.h>
   #include <linux/vm_sockets.h>
   #define IOCTL_VMCI_SOCKETS_GET_AF_VALUE    0x7b8
@@ -140,6 +141,8 @@ char broadcast_addr[16];
 char *relay_interface;
 /** explicit destination for the host-to-host relay, instead of a broadcast */
 char *relay_address;
+/** whether the relay destination is a broadcast address (we hear our own) */
+int relay_is_broadcast;
 /** Whether to broadcast frames to host subnet */
 int broadcast;
 /** Port used to receive frames from welled or gelled */
@@ -2323,6 +2326,71 @@ void remove_node(unsigned int dsthost, int radio_id)
 
 
 #ifndef _WIN32
+/**
+ *	@brief is this one of our own IPv4 addresses?
+ *	@param addr - address to test
+ *	@return 1 when it is ours, 0 otherwise
+ */
+static int address_is_local(struct in_addr addr)
+{
+	struct ifaddrs *ifa;
+	struct ifaddrs *cur;
+	int found = 0;
+
+	if (getifaddrs(&ifa) < 0)
+		return 0;
+
+	for (cur = ifa; cur != NULL && !found; cur = cur->ifa_next) {
+		struct sockaddr_in *sin = (struct sockaddr_in *)cur->ifa_addr;
+
+		if (sin && sin->sin_family == AF_INET &&
+				sin->sin_addr.s_addr == addr.s_addr)
+			found = 1;
+	}
+	freeifaddrs(ifa);
+
+	return found;
+}
+
+/**
+ *	@brief is this a broadcast address of one of our interfaces?
+ *	Derived from the address and netmask: ifa_broadaddr cannot be used,
+ *	because on an interface without a broadcast address it aliases
+ *	ifa_addr, which would make every unicast address look like one.
+ *	@param addr - address to test
+ *	@return 1 when it is a broadcast address, 0 otherwise
+ */
+static int address_is_broadcast(struct in_addr addr)
+{
+	struct ifaddrs *ifa;
+	struct ifaddrs *cur;
+	int found = 0;
+
+	if (addr.s_addr == htonl(INADDR_BROADCAST))
+		return 1;
+
+	if (getifaddrs(&ifa) < 0)
+		return 0;
+
+	for (cur = ifa; cur != NULL && !found; cur = cur->ifa_next) {
+		struct sockaddr_in *sin = (struct sockaddr_in *)cur->ifa_addr;
+		struct sockaddr_in *mask = (struct sockaddr_in *)cur->ifa_netmask;
+
+		if (!sin || sin->sin_family != AF_INET || !mask)
+			continue;
+		if (!(cur->ifa_flags & IFF_BROADCAST))
+			continue;
+		/* a /32 has no broadcast address of its own */
+		if (mask->sin_addr.s_addr == 0xffffffff)
+			continue;
+		if ((sin->sin_addr.s_addr | ~mask->sin_addr.s_addr) == addr.s_addr)
+			found = 1;
+	}
+	freeifaddrs(ifa);
+
+	return found;
+}
+
 void send_to_hosts(char *buf, int bytes, char *room)
 {
 	/* this used to require esx as well, so -b did nothing on Linux */
@@ -2388,7 +2456,7 @@ void send_to_hosts(char *buf, int bytes, char *room)
  *	@param node - the struct client node that sent the data
  *	@return void - assumes success
  */
-void relay_to_nodes(char *buf, int bytes, struct client *node)
+void relay_to_nodes(char *buf, int bytes, struct client *node, int relayed)
 {
 	struct client *curr;
 	struct client *temp;
@@ -2449,7 +2517,12 @@ void relay_to_nodes(char *buf, int bytes, struct client *node)
 		}
 
 		/* send frame to this welled client */
-		if (send_distance) {
+		if (send_distance && relayed) {
+			/* a frame from another wmasterd host carries no position for
+			 * the node that sent it, so whether it is in range cannot be
+			 * judged here: deliver it with the distance marked unknown */
+			distance = -1;
+		} else if (send_distance) {
 			/* determine distance between the nodes */
 			if (curr == node) {
 				distance = 0;
@@ -2629,6 +2702,11 @@ void *recv_from_hosts(void *arg)
 		if (bytes < 0)
 			continue;
 
+		/* our own broadcast comes back to us: relaying it would send every
+		 * frame back to the node that sent it, which breaks association */
+		if (relay_is_broadcast && address_is_local(cliaddr.sin_addr))
+			continue;
+
 		inet_ntop(AF_INET, &cliaddr.sin_addr, src_host, sizeof(src_host));
 		if (verbose) {
 			print_debug(LOG_DEBUG, "recv %5d bytes from src host: %s",
@@ -2649,7 +2727,7 @@ void *recv_from_hosts(void *arg)
 
 		/* lock list and send */
 		pthread_mutex_lock(&list_mutex);
-		relay_to_nodes(buffer, bytes, &node);
+		relay_to_nodes(buffer, bytes, &node, 1);
 		pthread_mutex_unlock(&list_mutex);
 
 		/* cleanup */
@@ -2866,7 +2944,7 @@ static void process_welled_message(char *buf, int bytes, unsigned int src_addr, 
 #endif
 
 	/* not a status message or an update, relay */
-	relay_to_nodes(buf, bytes, node);
+	relay_to_nodes(buf, bytes, node, 0);
 }
 
 /**
@@ -3088,7 +3166,10 @@ int main(int argc, char *argv[])
 			return EXIT_FAILURE;
 		}
 		copy_str(broadcast_addr, relay_address, sizeof(broadcast_addr));
-		print_debug(LOG_NOTICE, "relay to address: %s", broadcast_addr);
+		/* -R may name a broadcast address, which we would hear ourselves */
+		relay_is_broadcast = address_is_broadcast(test);
+		print_debug(LOG_NOTICE, "relay to %saddress: %s",
+				relay_is_broadcast ? "broadcast " : "", broadcast_addr);
 	} else if (broadcast) {
 		const char *udp_int = relay_interface;
 		struct ifreq ifr;
@@ -3121,6 +3202,16 @@ int main(int argc, char *argv[])
 		copy_str(broadcast_addr,
 			inet_ntoa(((struct sockaddr_in *)&ifr.ifr_addr)->sin_addr),
 			sizeof(broadcast_addr));
+
+		/* an address added without "brd" has none, and the ioctl then
+		 * reports 0.0.0.0 (Proxmox leaves vmbr0 like this) */
+		if (strncmp(broadcast_addr, "0.0.0.0", sizeof(broadcast_addr)) == 0) {
+			print_debug(LOG_ERR,
+				"error: interface %s has no broadcast address; use -R <address>",
+				udp_int);
+			return EXIT_FAILURE;
+		}
+		relay_is_broadcast = 1;
 		print_debug(LOG_NOTICE, "relay to broadcast address: %s on %s",
 				broadcast_addr, udp_int);
 	}

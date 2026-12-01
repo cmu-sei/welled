@@ -174,7 +174,7 @@ struct client *get_node_by_name(char *);
 void list_nodes(void);
 void remove_node(unsigned int, int);
 void send_to_hosts(char *, int, char *);
-void relay_to_nodes(char *, int, struct client *);
+void relay_to_nodes(char *, int, struct client *, int);
 void send_nmea_to_nodes(void);
 void *produce_nmea(void *);
 void free_list(void);
