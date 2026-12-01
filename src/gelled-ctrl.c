@@ -35,6 +35,9 @@
 #include <getopt.h>
 #include <errno.h>
 #include <unistd.h>
+#include <stdarg.h>
+#include <string.h>
+#include <time.h>
 #ifdef _WIN32
   #include <glib-2.0/glib.h>
   #ifndef _WIN32_WINNT
@@ -55,6 +58,7 @@
   #include <netinet/in.h>
   #include <arpa/inet.h>
   #include <sys/wait.h>
+  #include <dirent.h>
   #include <linux/if_arp.h>
   #define CONFIG_FILE "/etc/welled.conf"
 #endif
@@ -242,7 +246,7 @@ int main(int argc, char *argv[])
 	int err;
 	int ioctl_fd;
 
-#ifndef ANDROID
+#ifndef _ANDROID
 	GKeyFile* gkf;
 	gchar *key_value_str;
 	int key_value_int;
@@ -293,7 +297,7 @@ int main(int argc, char *argv[])
 		{0, 0, 0, 0}
 	};
 
-#ifdef ANDROID
+#ifdef _ANDROID
 	goto options;
 #else
 	/* parse config file */
