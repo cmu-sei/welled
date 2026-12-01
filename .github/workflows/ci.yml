@@ -279,7 +279,7 @@ jobs:
         working-directory: src
         run: |
           read -ra deps <<< "$(pkg-config --cflags libnl-3.0 libnl-genl-3.0 glib-2.0 gtk+-3.0 osmgpsmap-1.0 libcurl libpng)"
-          for f in welled nodes wmasterd gelled gelled-ctrl gelled-gui framing wmclient; do
+          for f in welled nodes wmasterd gelled gelled-ctrl gelled-gui framing wmclient hexdump; do
             echo "::group::$f.c"
             # -Wno-analyzer-fd-leak for gelled-ctrl: it reports a leak on paths
             # that close the socket before _exit() (false positive)
@@ -291,9 +291,10 @@ jobs:
           done
       - name: cppcheck
         working-directory: src
-        # the error class only: the warning and style classes still report many
-        # findings in existing code (tracked in the roadmap)
+        # the error and warning classes; the style class still reports many
+        # findings in existing code and is not enabled yet
         run: |
           cppcheck --enable=warning --error-exitcode=1 --inline-suppr --quiet \
             --suppress=unknownMacro -DVERSION_STR='"ci"' -DCONFIG_LIBNL30 \
-            welled.c nodes.c wmasterd.c gelled.c gelled-ctrl.c framing.c wmclient.c
+            welled.c nodes.c wmasterd.c gelled.c gelled-ctrl.c framing.c \
+            wmclient.c hexdump.c
