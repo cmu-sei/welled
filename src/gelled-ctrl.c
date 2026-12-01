@@ -60,9 +60,8 @@
 #endif
 
 #include "wmasterd.h"
-#ifndef _WIN32
 #include "framing.h"
-#endif
+#include "sockcompat.h"
 #include "vmci_sockets.h"
 
 /** Port used to send frames to wmasterd */
@@ -305,9 +304,7 @@ int main(int argc, char *argv[])
 		const char *env_transport = getenv("WELLED_TRANSPORT");
 
 		if (env_transport && strcmp(env_transport, "stream") == 0) {
-#ifndef _WIN32
 			stream = 1;
-#endif
 		}
 	}
 	msg_len = sizeof(struct update_2);
@@ -456,10 +453,6 @@ options:
 			break;
 		case 't':
 			if (strcmp(optarg, "stream") == 0) {
-#ifdef _WIN32
-				printf("gelled-ctrl: the stream transport is not supported on Windows\n");
-				_exit(EXIT_FAILURE);
-#endif
 				stream = 1;
 			} else if (strcmp(optarg, "dgram") == 0) {
 				stream = 0;
@@ -630,7 +623,6 @@ options:
 	memcpy(message, (char *)&hdr, sizeof(struct message_hdr));
 	memcpy(message + sizeof(struct message_hdr), &data, msg_len);
 
-#ifndef _WIN32
 	if (stream) {
 		/* one connection for one message: connect, send a frame, close */
 		unsigned char *out = malloc(FRAME_HDR_LEN + len);
@@ -648,11 +640,9 @@ options:
 			_exit(EXIT_FAILURE);
 		}
 		n = frame_encode(out, FRAME_HDR_LEN + len, message, len);
-		bytes = (n > 0 && send(sockfd, out, n, MSG_NOSIGNAL) == (ssize_t)n) ? len : -1;
+		bytes = (n > 0 && send(sockfd, (const char *)out, n, MSG_NOSIGNAL) == (ssize_t)n) ? len : -1;
 		free(out);
-	} else
-#endif
-	if (vsock) {
+	} else if (vsock) {
 		bytes = sendto(sockfd, (char *)message, len, 0,
 				(struct sockaddr *)&servaddr_vm,
 				sizeof(struct sockaddr));

@@ -34,8 +34,6 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <getopt.h>
-#include <netinet/tcp.h>
-#include "framing.h"
 #include <string.h>
 #include <signal.h>
 #include <time.h>
@@ -49,6 +47,10 @@
 #ifdef _WIN32
   #ifndef _WIN32_WINNT
     #define _WIN32_WINNT 0x0501  /* Windows XP. */
+  #endif
+  /* Winsock's select() takes at most FD_SETSIZE (64) sockets unless raised */
+  #ifndef FD_SETSIZE
+    #define FD_SETSIZE 1024
   #endif
   #include <winsock2.h>
   #include <ws2tcpip.h>
@@ -74,6 +76,9 @@
   #define IOCTL_VMCI_SOCKETS_GET_AF_VALUE    0x7b8
   #define sock_error perror
 #endif
+
+#include "framing.h"
+#include "sockcompat.h"
 
 #ifdef _ESX5
 /** ESXi 5.5 and 6.0 do not have 2.24 so we need to link older one */
@@ -1192,7 +1197,6 @@ void *read_console(void *arg)
 
 static void process_welled_message(char *buf, int bytes, unsigned int src_addr, int fd);
 
-#ifndef _WIN32
 /* --- Stream transport (-t stream) --- */
 
 /** most simultaneous welled/gelled connections */
@@ -1240,7 +1244,7 @@ static void conn_close(struct conn *c)
 			n->gelled_fd = -1;
 	}
 	print_debug(LOG_INFO, "closed connection fd %d", c->fd);
-	close(c->fd);
+	sock_close(c->fd);
 	frame_reader_free(&c->reader);
 	c->fd = -1;
 }
@@ -1250,7 +1254,6 @@ static void stream_accept(void)
 {
 	struct sockaddr_storage ss;
 	socklen_t sl = sizeof(ss);
-	struct timeval tv;
 	int fd;
 	int i;
 
@@ -1259,34 +1262,28 @@ static void stream_accept(void)
 		print_debug(LOG_ERR, "accept failed");
 		return;
 	}
+#ifndef _WIN32
+	/* a descriptor above FD_SETSIZE cannot go in an fd_set (Winsock counts sockets instead) */
 	if (fd >= FD_SETSIZE) {
 		print_debug(LOG_ERR, "too many open files, refusing connection");
 		close(fd);
 		return;
 	}
+#endif
 	for (i = 0; i < MAX_CONNS && conns[i].fd >= 0; i++)
 		;
 	if (i == MAX_CONNS) {
 		print_debug(LOG_ERR, "too many connections, refusing connection");
-		close(fd);
+		sock_close(fd);
 		return;
 	}
 	/* a peer that stops reading must not stall every other node for long */
-	tv.tv_sec = 1;
-	tv.tv_usec = 0;
-	setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+	sock_set_timeout(fd, SO_SNDTIMEO, 1);
 	if (!vsock) {
 		/* small frames must not wait for Nagle's algorithm (tens of ms) */
-		int one = 1;
-
-		setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+		sock_set_int(fd, IPPROTO_TCP, TCP_NODELAY, 1);
 		/* notice a peer that vanished without closing (power cut, dead path) */
-		setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &one, sizeof(one));
-		one = 10;
-		setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, &one, sizeof(one));
-		setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, &one, sizeof(one));
-		one = 3;
-		setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &one, sizeof(one));
+		sock_set_keepalive(fd, 10, 10);
 	}
 	conns[i].fd = fd;
 	frame_reader_init(&conns[i].reader);
@@ -1306,7 +1303,7 @@ static void stream_read(struct conn *c)
 	int len;
 
 	n = recv(c->fd, chunk, sizeof(chunk), 0);
-	if (n < 0 && (errno == EINTR || errno == EAGAIN))
+	if (n < 0 && (sock_interrupted() || sock_would_block()))
 		return;
 	if (n <= 0 || frame_reader_feed(&c->reader, chunk, n) < 0) {
 		conn_close(c);
@@ -1347,7 +1344,6 @@ static void stream_service(fd_set *fds)
 			stream_read(&conns[i]);
 	}
 }
-#endif
 
 /**
  *	Send one message to a node's welled or gelled.
@@ -1362,7 +1358,6 @@ static int send_to_node(struct client *node, int which, char *msg, int len)
 	struct sockaddr_vm to_vm;
 	struct sockaddr_in to_in;
 
-#ifndef _WIN32
 	if (stream) {
 		int fd = (which == WMASTERD_PORT_GELLED) ? node->gelled_fd : node->welled_fd;
 		unsigned char *out;
@@ -1375,7 +1370,7 @@ static int send_to_node(struct client *node, int which, char *msg, int len)
 		if (!out)
 			return -1;
 		n = frame_encode(out, FRAME_HDR_LEN + len, msg, len);
-		sent = (n > 0) ? send(fd, out, n, MSG_NOSIGNAL) : -1;
+		sent = (n > 0) ? send(fd, (const char *)out, n, MSG_NOSIGNAL) : -1;
 		free(out);
 		if (sent != (ssize_t)n) {
 			/* a partial frame would desynchronize the stream: drop it */
@@ -1387,7 +1382,6 @@ static int send_to_node(struct client *node, int which, char *msg, int len)
 		}
 		return len;
 	}
-#endif
 
 	if (vsock) {
 		memset(&to_vm, 0, sizeof(to_vm));
@@ -2984,10 +2978,6 @@ int main(int argc, char *argv[])
 			break;
 		case 't':
 			if (strcmp(optarg, "stream") == 0) {
-#ifdef _WIN32
-				printf("wmasterd: the stream transport is not supported on Windows\n");
-				exit(EXIT_FAILURE);
-#endif
 				stream = 1;
 			} else if (strcmp(optarg, "dgram") == 0) {
 				stream = 0;
@@ -3138,14 +3128,10 @@ int main(int argc, char *argv[])
 		return EXIT_FAILURE;
 	}
 
-#ifndef _WIN32
 	if (stream) {
 		/* before bind(): a restarted wmasterd must not wait out TIME_WAIT */
-		int one = 1;
-
-		setsockopt(myservfd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+		sock_set_int(myservfd, SOL_SOCKET, SO_REUSEADDR, 1);
 	}
-#endif
 
 	/* we can initalize this struct because it never changes */
 	if (vsock) {
@@ -3170,7 +3156,6 @@ int main(int argc, char *argv[])
 		return EXIT_FAILURE;
 	}
 
-#ifndef _WIN32
 	if (stream) {
 		conns_init();
 		if (listen(myservfd, 64) < 0) {
@@ -3180,7 +3165,6 @@ int main(int argc, char *argv[])
 		}
 		print_debug(LOG_NOTICE, "using the %s stream transport", vsock ? "vsock" : "tcp");
 	}
-#endif
 
 	if (vsock) {
 		print_debug(LOG_INFO, "listening on %u:%d",
@@ -3231,7 +3215,6 @@ int main(int argc, char *argv[])
 
 		FD_ZERO(&fds);
 		FD_SET(myservfd, &fds);
-#ifndef _WIN32
 		if (stream) {
 			int i;
 
@@ -3243,7 +3226,6 @@ int main(int argc, char *argv[])
 				}
 			}
 		}
-#endif
 
 		ret = 0;
 
@@ -3285,11 +3267,9 @@ int main(int argc, char *argv[])
 			#endif
 
 			pthread_mutex_lock(&list_mutex);
-#ifndef _WIN32
 			if (stream)
 				stream_service(&fds);
 			else
-#endif
 				recv_from_welled();
 			pthread_mutex_unlock(&list_mutex);
 
