@@ -141,6 +141,37 @@ For full Windows dependency headers, you'll need to:
 1. Cross-compile libraries like libpng, libcurl, OpenSSL, libssh2 manually for MinGW, OR
 2. Use Fedora which provides complete MinGW cross-toolchains with headers
 
+## Tests and static analysis
+
+```bash
+make -C tests check       # unit tests plus an end-to-end test of the stream transport
+```
+
+The end-to-end test starts a real `wmasterd` on loopback and drives it with test clients:
+frame relay, frames split across reads, corrupt frames, a disconnected peer, `gelled`
+registration and NMEA, and a `gelled-ctrl` position update.
+
+Both are run by CI (`.github/workflows/ci.yml`) together with:
+
+- builds on Ubuntu 22.04 and 24.04, Fedora and Rocky Linux 9, and a Windows
+  cross-build of `wmasterd`;
+- a strict build of every source: `-Wall -Werror -D_FORTIFY_SOURCE=3`;
+- the unit tests under AddressSanitizer and UndefinedBehaviorSanitizer;
+- static analysis with `gcc -fanalyzer` and `cppcheck` (the error class);
+- `.deb` and `.rpm` packages built, then installed, reinstalled and removed in clean
+  containers;
+- a version-consistency check (`scripts/check-version.sh`).
+
+To run the analyzers locally:
+
+```bash
+cd src
+gcc -fanalyzer -O2 -Wall -Werror -DVERSION_STR='"dev"' -DCONFIG_LIBNL30 \
+    $(pkg-config --cflags libnl-3.0 libnl-genl-3.0) -c wmasterd.c -o /dev/null
+cppcheck --enable=warning --error-exitcode=1 --suppress=unknownMacro \
+    -DVERSION_STR='"dev"' *.c
+```
+
 ## Building the patched driver for Linux
 Using a patched `mac80211_hwsim` driver is preffered. The patches will remove
 the default hwsim0 device which is supposed to be a monitor-mode device. The
@@ -601,8 +632,11 @@ With `-t stream` each program keeps one connection to `wmasterd` (gelled-ctrl op
 command) and every message is a frame: a 4-byte big-endian length and the payload. Replies,
 frames from other nodes and GPS sentences come back on the same connection, so nothing
 needs to listen on the guest and it works through NAT. A program reconnects once a second
-if the connection drops. The same `-t` option must be used on both ends. The stream
-transport is not available in the Windows builds.
+if the connection drops. The same `-t` option must be used on both ends.
+
+The Windows builds support `-t stream` over TCP (tested on Windows Server 2022 with the
+Linux guests connecting to a Windows `wmasterd`). Windows cannot use vsock here: that code
+path needs VMware's VMCI, which has no provider on KVM/Proxmox.
 
 Programs that run `gelled-ctrl` for you, such as `sibs`, cannot pass `-t`: set
 `WELLED_TRANSPORT=stream` in their environment instead (`-t` overrides it).

@@ -267,3 +267,33 @@ jobs:
         run: |
           test -f bin/wmasterd-x86_64-w64-mingw32.exe
           file bin/wmasterd-x86_64-w64-mingw32.exe | grep -q 'PE32+'
+
+  static-analysis:
+    name: Static analysis (gcc -fanalyzer, cppcheck)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: sudo apt-get update -q && sudo apt-get install -y -q $PACKAGES cppcheck
+      - name: gcc -fanalyzer
+        working-directory: src
+        run: |
+          read -ra deps <<< "$(pkg-config --cflags libnl-3.0 libnl-genl-3.0 glib-2.0 gtk+-3.0 osmgpsmap-1.0 libcurl libpng)"
+          for f in welled nodes wmasterd gelled gelled-ctrl gelled-gui framing wmclient; do
+            echo "::group::$f.c"
+            # -Wno-analyzer-fd-leak for gelled-ctrl: it reports a leak on paths
+            # that close the socket before _exit() (false positive)
+            extra=""
+            [ "$f" = gelled-ctrl ] && extra="-Wno-analyzer-fd-leak"
+            gcc -fanalyzer -O2 -Werror -Wall '-DVERSION_STR="ci"' -DCONFIG_LIBNL30 \
+              $extra "${deps[@]}" -c "$f.c" -o /dev/null
+            echo "::endgroup::"
+          done
+      - name: cppcheck
+        working-directory: src
+        # the error class only: the warning and style classes still report many
+        # findings in existing code (tracked in the roadmap)
+        run: |
+          cppcheck --enable=warning --error-exitcode=1 --inline-suppr --quiet \
+            --suppress=unknownMacro -DVERSION_STR='"ci"' -DCONFIG_LIBNL30 \
+            welled.c nodes.c wmasterd.c gelled.c gelled-ctrl.c framing.c wmclient.c
