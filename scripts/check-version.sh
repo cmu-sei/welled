@@ -48,7 +48,8 @@ check() {
 check src/Makefile VERSION_STR "$(sed -n 's/^VERSION_STR="\\"\([0-9][0-9.]*\)\\""$/\1/p' src/Makefile)"
 check Makefile PKG_RELEASE "$(sed -n 's/^PKG_RELEASE:=\([0-9][0-9.]*\)$/\1/p' Makefile)"
 check CHANGELOG "first entry" "$(sed -n '1s/^\([0-9][0-9.]*\) - .*/\1/p' CHANGELOG)"
-check Doxyfile PROJECT_NUMBER "$(sed -n 's/^PROJECT_NUMBER *= *"\([0-9][0-9.]*\)"$/\1/p' Doxyfile)"
+# doxygen -u writes the value unquoted, so accept it either way
+check Doxyfile PROJECT_NUMBER "$(sed -n 's/^PROJECT_NUMBER *= *"\?\([0-9][0-9.]*\)"\?$/\1/p' Doxyfile)"
 # Android.mk sets welled_version once per module; all of them must match
 for v in $(sed -n 's/^welled_version := *\([0-9][0-9.]*\)$/\1/p' Android.mk); do
 	check Android.mk welled_version "$v"
