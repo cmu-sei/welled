@@ -426,10 +426,26 @@ int read_png(png_data *pixels, char *filename)
 
 	pixels->row_pointers = (png_bytep *)malloc(
 		sizeof(png_bytep) * pixels->height);
+	if (!pixels->row_pointers) {
+		print_debug(LOG_ERR, "cannot malloc png rows");
+		fclose(png_read);
+		png_destroy_read_struct(&png, &info, NULL);
+		return -1;
+	}
 
 	for (i = 0; i < pixels->height; i++) {
 		pixels->row_pointers[i] = (png_byte *)malloc(
 		png_get_rowbytes(png, info));
+		if (!pixels->row_pointers[i]) {
+			print_debug(LOG_ERR, "cannot malloc png row %d", i);
+			while (i-- > 0)
+				free(pixels->row_pointers[i]);
+			free(pixels->row_pointers);
+			pixels->row_pointers = NULL;
+			fclose(png_read);
+			png_destroy_read_struct(&png, &info, NULL);
+			return -1;
+		}
 	}
 
 	png_read_image(png, pixels->row_pointers);
@@ -1235,6 +1251,11 @@ int main(int argc, char *argv[])
 		myservfd = socket(af, SOCK_DGRAM, 0);
 	} else {
 		myservfd = socket(af, SOCK_DGRAM, IPPROTO_UDP);
+	}
+	if (myservfd < 0) {
+		perror("socket");
+		sock_close(sockfd);
+		_exit(EXIT_FAILURE);
 	}
 
 	/* we can initalize this struct because it never changes */

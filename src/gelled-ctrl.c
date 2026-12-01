@@ -629,14 +629,23 @@ options:
 		size_t n;
 		int ret;
 
+		if (!out) {
+			print_debug(LOG_ERR, "cannot malloc");
+			sock_close(sockfd);
+			free(message);
+			_exit(EXIT_FAILURE);
+		}
 		if (vsock) {
 			ret = connect(sockfd, (struct sockaddr *)&servaddr_vm, sizeof(servaddr_vm));
 		} else {
 			ret = connect(sockfd, (struct sockaddr *)&servaddr_in, sizeof(servaddr_in));
 		}
-		if (ret < 0 || !out) {
+		if (ret < 0) {
 			perror("connect");
 			print_debug(LOG_ERR, "ERROR: could not connect to wmasterd");
+			free(out);
+			sock_close(sockfd);
+			free(message);
 			_exit(EXIT_FAILURE);
 		}
 		n = frame_encode(out, FRAME_HDR_LEN + len, message, len);

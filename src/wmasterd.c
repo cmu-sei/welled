@@ -467,8 +467,8 @@ void update_cache_file_info(struct client *node)
 		pos = ftell(cache_fp);
 	}
 	/* end of file reached */
-	char *format_ipv4 = "%-16s %-5d %-6d %-5d %-5d %-36s %-4d %-9.6f %-10.6f %-6.0f %-8.2f %-6.2f %-6.2f %-s\n";
-	char *format_vsock = "%-16u %-5d %-6d %-5d %-5d %-36s %-4d %-9.6f %-10.6f %-6.0f %-8.2f %-6.2f %-6.2f %-s\n";
+	char *format_ipv4 = "%-16s %-5d %-36s %-9.6f %-10.6f %-6.0f %-8.2f %-6.2f %-6.2f %-s\n";
+	char *format_vsock = "%-16u %-5d %-36s %-9.6f %-10.6f %-6.0f %-8.2f %-6.2f %-6.2f %-s\n";
 
 	/* check for match */
 	if (matched) {
@@ -575,8 +575,8 @@ void update_cache_file_location(struct client *node)
 		pos = ftell(cache_fp);
 	}
 	/* wmasterd: end of file reached */
-	char *format_ipv4 = "%-16s %-5d %-6d %-5d %-5d %-36s %-4d %-9.6f %-10.6f %-6.0f %-8.2f %-6.2f %-6.2f %-s\n";
-	char *format_vsock = "%-16u %-5d %-6d %-5d %-5d %-36s %-4d %-9.6f %-10.6f %-6.0f %-8.2f %-6.2f %-6.2f %-s\n";
+	char *format_ipv4 = "%-16s %-5d %-36s %-9.6f %-10.6f %-6.0f %-8.2f %-6.2f %-6.2f %-s\n";
+	char *format_vsock = "%-16u %-5d %-36s %-9.6f %-10.6f %-6.0f %-8.2f %-6.2f %-6.2f %-s\n";
 
 	/* check for match */
 	if (matched) {
@@ -1852,6 +1852,10 @@ void add_node(unsigned int srchost, char *vm_room, char *vm_name, char *uuid, in
 
 	/* create new node */
 	node = malloc(sizeof(struct client));
+	if (!node) {
+		print_debug(LOG_ERR, "error: out of memory adding a node");
+		return;
+	}
 	node->address = srchost;
 	node->radio_id = radio_id;
 	node->welled_fd = -1;
@@ -1890,6 +1894,13 @@ void add_node(unsigned int srchost, char *vm_room, char *vm_name, char *uuid, in
 		/* TODO: update the cache file to include alt and pitch */
 
 		while (((fgets(buf, 1024, cache_fp)) != NULL) && (!matched)) {
+			/* a short line leaves some of these unset, and they are
+			 * still read below (the name when only 9 items parse) */
+			address = 0;
+			lat = lon = alt = sog = cog = pit = 0;
+			memset(name, 0, NAME_LEN);
+			memset(room, 0, UUID_LEN);
+			memset(ip_address, 0, sizeof(ip_address));
 			if (vsock) {
 				ret = sscanf(buf, "%u %d %s %lf %lf %lf %lf %lf %lf %s",
 						&address, &radio_id, room, &lat, &lon, &alt, &sog, &cog, &pit, name);
@@ -1953,8 +1964,8 @@ void add_node(unsigned int srchost, char *vm_room, char *vm_name, char *uuid, in
 		}
 
 		if (!matched) {
-			char *format_ipv4 = "%-16s %-5d %-6d %-5d %-5d %-36s %-4d %-9.6f %-10.6f %-6.0f %-8.2f %-6.2f %-6.2f %-s\n";
-			char *format_vsock = "%-16u %-5d %-6d %-5d %-5d %-36s %-4d %-9.6f %-10.6f %-6.0f %-8.2f %-6.2f %-6.2f %-s\n";
+			char *format_ipv4 = "%-16s %-5d %-36s %-9.6f %-10.6f %-6.0f %-8.2f %-6.2f %-6.2f %-s\n";
+			char *format_vsock = "%-16u %-5d %-36s %-9.6f %-10.6f %-6.0f %-8.2f %-6.2f %-6.2f %-s\n";
 			print_debug(LOG_DEBUG, "adding node to the cache file");
 			fseek(cache_fp, 0, SEEK_END);
 			if (vsock) {
