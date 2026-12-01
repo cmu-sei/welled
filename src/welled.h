@@ -81,7 +81,8 @@ static int list_interface_handler(struct nl_msg *, void *);
 int nl80211_get_interface(int);
 static void generate_ack_frame(uint32_t, struct ether_addr *, struct ether_addr *, int);
 void mac_address_to_string(char *, struct ether_addr *);
-void print_debug(int, char *, ...);
+/* printf-like, so -Wformat checks every call site */
+void print_debug(int, char *, ...) __attribute__((format(printf, 2, 3)));
 int get_radio(int);
 int process_hwsim_nl_msg(struct nlmsghdr *);
 void send_notification(int, int, int);

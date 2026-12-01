@@ -928,7 +928,7 @@ int process_hwsim_nl_msg(struct nlmsghdr *nlh)
 		print_debug(LOG_ERR, "should not be here");
 		_exit(EXIT_FAILURE);
 	} else if (nlh->nlmsg_type != hwsim_genl_family_id) {
-		print_debug(LOG_ERR, "unknown msg type", nlh->nlmsg_type);
+		print_debug(LOG_ERR, "unknown msg type %d", nlh->nlmsg_type);
 		return NL_SKIP;
 	}
 
@@ -1080,27 +1080,19 @@ int process_hwsim_nl_msg(struct nlmsghdr *nlh)
 			/* A radio we do not serve. hwsim reports frames for radios
 			 * that have been moved into another network namespace, where
 			 * another welled serves them (one per namespace, as hostapd
-			 * and wpa_supplicant run). Ignoring the frame used to be a
-			 * fatal _exit(), which killed every radio of this guest.
+			 * and wpa_supplicant run). This used to be a fatal _exit(),
+			 * which killed every radio of this guest.
 			 *
-			 * Ask the kernel about the radio at most once a second, in
-			 * case it is ours and we simply have not seen it yet: a
-			 * netlink round trip per frame would not keep up.
+			 * Do not ask the kernel about the radio here: the reply is
+			 * handled on this same netlink socket from inside this
+			 * callback, which would reorder other radios' frames, and
+			 * the handler cannot create a device node anyway (only
+			 * interface enumeration does, through add_device_node()).
 			 */
-			static time_t last_lookup;
-			time_t now = time(NULL);
-
-			if (now != last_lookup) {
-				last_lookup = now;
-				get_radio(perm_addr[4]);
-				node = get_device_node_by_radio_id(perm_addr[4]);
-			}
-			if (!node) {
-				print_debug(LOG_DEBUG,
-					"ignoring a frame from radio %d, which we do not serve",
-					perm_addr[4]);
-				return NL_SKIP;
-			}
+			print_debug(LOG_DEBUG,
+				"ignoring a frame from radio %u, which we do not serve",
+				(unsigned char)perm_addr[4]);
+			return NL_SKIP;
 		}
 	}
 
@@ -1361,8 +1353,10 @@ tx_attempts[4].count   0
         process_fc_field(hdr11->frame_control, "tx", cookie);
 
 	if (!node) {
+		/* not reached today: every path above sets node. Skip the frame
+		 * rather than take the whole process down if that changes. */
 		print_debug(LOG_ERR, "unknown node");
-		_exit(EXIT_FAILURE);
+		return NL_SKIP;
 	}
 
 	if (sockfd) {
@@ -1799,7 +1793,7 @@ int process_fc_field(int frame_control, char *rx_or_tx, unsigned long long cooki
 			/* do not ack an ack */
 			should_ack = 0;
 		} else if (frame_control == (IEEE80211_FTYPE_CTL | IEEE80211_STYPE_CFEND)) {
-			print_debug(LOG_WARNING, "IEEE80211_STYPE_CFEND % 0x%llx", rx_or_tx, cookie);
+			print_debug(LOG_WARNING, "IEEE80211_STYPE_CFEND %s 0x%llx", rx_or_tx, cookie);
 		} else if (frame_control == (IEEE80211_FTYPE_CTL | IEEE80211_STYPE_CFENDACK)) {
 			print_debug(LOG_WARNING, "IEEE80211_STYPE_CFENDACK %s 0x%llx", rx_or_tx, cookie);
 		} else {
@@ -1841,7 +1835,7 @@ int process_fc_field(int frame_control, char *rx_or_tx, unsigned long long cooki
 			print_debug(LOG_WARNING, "IEEE80211_FTYPE_MGMT unknown subtype %x %s 0x%llx", frame_control, rx_or_tx, cookie);
 		}
 	} else {
-		print_debug(LOG_WARNING, "unknown frame, 0x%x %s", rx_or_tx, frame_control);
+		print_debug(LOG_WARNING, "unknown frame, %s 0x%x", rx_or_tx, frame_control);
 	}
 	if (verbose) {
 		printf("done checking flags ------\n");
@@ -2592,7 +2586,7 @@ static int finish_handler(struct nl_msg *msg, void *arg)
 void send_notification(int radio_id, int netnsid, int cmd)
 {
 	if (!sockfd) {
-		print_debug(LOG_INFO, "socket %d not yet configured %d", sockfd);
+		print_debug(LOG_INFO, "socket %d not yet configured", sockfd);
 		return;
 	}
 

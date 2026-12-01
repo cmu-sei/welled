@@ -2953,10 +2953,6 @@ static void process_welled_message(char *buf, int bytes, unsigned int src_addr, 
  */
 int main(int argc, char *argv[])
 {
-	/* line buffered, so a redirected log keeps the last lines when the
-	 * program is killed or _exit()s (which does not flush) */
-	setvbuf(stdout, NULL, _IOLBF, 0);
-
 	int opt;
 	int cid;
 	int port;

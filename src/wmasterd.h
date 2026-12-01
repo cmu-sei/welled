@@ -193,7 +193,8 @@ void create_new_sentences(struct client *);
 double rad2deg(double);
 double deg2rad(double);
 void dec_deg_to_dec_min(float, char *, int);
-void print_debug(int, char *, ...);
+/* printf-like, so -Wformat checks every call site */
+void print_debug(int, char *, ...) __attribute__((format(printf, 2, 3)));
 void remove_newline(char *);
 void add_node(unsigned int, char *, char *, char *, int);
 
