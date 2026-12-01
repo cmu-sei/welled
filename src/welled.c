@@ -208,7 +208,8 @@ void print_debug(int level, char *format, ...)
 
 	va_list args;
 	va_start(args, format);
-	vsprintf(buffer, format, args);
+	/* vsprintf() into a fixed buffer overflows on a long message */
+	vsnprintf(buffer, sizeof(buffer), format, args);
 	va_end(args);
 
 	char *lev;
@@ -762,7 +763,8 @@ void parse_nl_error_attr(struct nlattr *attr, int payload_len, int err)
 	if ((err == -ERANGE) && tx_info) {
 		print_debug(LOG_ERR, "tx_info frame rejected, likely could not find cookie %llu 0x%llx", cookie, cookie);
 	} else if ((err == -ENODEV) && (radio_id >= 0)) {
-		print_debug(LOG_ERR, "device not present: %d", radio_id);
+		/* start-up asks about radios 0-99, so most of these are expected */
+		print_debug(LOG_DEBUG, "device not present: %d", radio_id);
 	} else if ((err == -EINVAL) && frame && freq && node) {
 		print_debug(LOG_INFO, "frame rejected by radio %3d, likely off channel, freq: %d", node->radio_id, freq);
 	} else if (err == -EINVAL) {
@@ -1075,12 +1077,30 @@ int process_hwsim_nl_msg(struct nlmsghdr *nlh)
 	} else {
 		node = get_device_node_by_radio_id(perm_addr[4]);
 		if (!node) {
-			/* radio could be in a different netns */
-			print_debug(LOG_ERR, "frame from unknown device");
-			get_radio(perm_addr[4]);
-			list_device_nodes();
-			_exit(EXIT_FAILURE);
-			return NL_SKIP;
+			/* A radio we do not serve. hwsim reports frames for radios
+			 * that have been moved into another network namespace, where
+			 * another welled serves them (one per namespace, as hostapd
+			 * and wpa_supplicant run). Ignoring the frame used to be a
+			 * fatal _exit(), which killed every radio of this guest.
+			 *
+			 * Ask the kernel about the radio at most once a second, in
+			 * case it is ours and we simply have not seen it yet: a
+			 * netlink round trip per frame would not keep up.
+			 */
+			static time_t last_lookup;
+			time_t now = time(NULL);
+
+			if (now != last_lookup) {
+				last_lookup = now;
+				get_radio(perm_addr[4]);
+				node = get_device_node_by_radio_id(perm_addr[4]);
+			}
+			if (!node) {
+				print_debug(LOG_DEBUG,
+					"ignoring a frame from radio %d, which we do not serve",
+					perm_addr[4]);
+				return NL_SKIP;
+			}
 		}
 	}
 
@@ -2946,6 +2966,10 @@ int get_mynetns(void)
  */
 int main(int argc, char *argv[])
 {
+	/* line buffered, so a redirected log keeps the last lines when the
+	 * program is killed or _exit()s (which does not flush) */
+	setvbuf(stdout, NULL, _IOLBF, 0);
+
 	int euid;
 	int opt;
 	int cid;
