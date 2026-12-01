@@ -63,6 +63,9 @@ include $(INCLUDE_DIR)/package.mk
 # The variables defined here should be self explanatory.
 # Package description I had to change from DESCRIPTION.
 # DEPENDS had to be added as well.
+# welled emulates 802.11 only (mac80211_hwsim) and has no 802.15.4 code.
+# kmod-mac802154_hwsim is not a package OpenWrt provides, so listing it in
+# DEPENDS produced a package that could never be installed.
 define Package/welled
 	SECTION:=utils
 	CATEGORY:=Utilities
@@ -73,7 +76,7 @@ define Package/welled
 	Daemon \\\
 	This program is the link layer \\\
 	exchange daemon for wireless emulation.
-	DEPENDS:=+libnl +glib2 +hostapd +kmod-mac80211-hwsim +kmod-mac802154_hwsim
+	DEPENDS:=+libnl +glib2 +hostapd +kmod-mac80211-hwsim
 	MAINTAINER:=Adam Welle <arwelle@cert.org>
 endef
 
