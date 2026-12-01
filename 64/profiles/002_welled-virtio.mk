@@ -38,8 +38,7 @@ define Profile/welled-virtio
 	kmod-e100 kmod-e1000 kmod-natsemi kmod-ne2k-pci \
 	kmod-pcnet32 kmod-8139too kmod-r8169 kmod-sis900 kmod-tg3 \
 	kmod-via-rhine kmod-via-velocity kmod-mac80211-hwsim libnl welled \
-	tcpdump iperf hostapd luci-ssl strace valgrind glib2 wireless-tools \
-	kmod-mac802154_hwsim
+	tcpdump iperf hostapd luci-ssl strace valgrind glib2 wireless-tools
 endef
 
 define Profile/welled-virtio/Description
