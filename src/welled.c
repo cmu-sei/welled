@@ -2403,8 +2403,12 @@ void process_event(int fd)
 
 	/* read the waiting message */
 	len = recvmsg(fd, &msg, 0);
-	if (len < 0)
+	if (len < 0) {
+		/* carrying on cast -1 to unsigned for NLMSG_OK, so the loop
+		 * below walked an uninitialized buffer */
 		perror("read_netlink");
+		return;
+	}
 	for (h = (struct nlmsghdr *)buf;
 			NLMSG_OK(h, (unsigned int)len);
 			h = NLMSG_NEXT(h, len)) {

@@ -64,8 +64,10 @@ include $(INCLUDE_DIR)/package.mk
 # Package description I had to change from DESCRIPTION.
 # DEPENDS had to be added as well.
 # welled emulates 802.11 only (mac80211_hwsim) and has no 802.15.4 code.
-# kmod-mac802154_hwsim is not a package OpenWrt provides, so listing it in
-# DEPENDS produced a package that could never be installed.
+# kmod-mac802154_hwsim is not in any OpenWrt feed; the only definition is in
+# this repository's own virtual.mk, which a build sees only if that file has
+# been copied into the OpenWrt tree (see README.md). Depending on it produced a
+# package that could not be installed from a stock tree.
 define Package/welled
 	SECTION:=utils
 	CATEGORY:=Utilities
