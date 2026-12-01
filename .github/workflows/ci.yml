@@ -287,9 +287,12 @@ jobs:
             for f in welled nodes wmasterd gelled gelled-ctrl gelled-gui framing wmclient hexdump; do
               echo "::group::$opt $f.c"
               # known false positives: gelled-ctrl closes the socket on every
-              # path before _exit(); gelled's PNG rows are freed by the caller
+              # path before _exit(); gelled's PNG rows are freed by the caller;
+              # wmasterd's listening socket outlives stream_accept() by design
+              # and is closed in main()
               extra=""
               [ "$f" = gelled-ctrl ] && extra="-Wno-analyzer-fd-leak"
+              [ "$f" = wmasterd ] && extra="-Wno-analyzer-fd-leak"
               [ "$f" = gelled ] && extra="-Wno-analyzer-malloc-leak"
               out=$(gcc -fanalyzer --param=analyzer-bb-explosion-factor=50 "$opt" \
                 -Wall '-DVERSION_STR="ci"' -DCONFIG_LIBNL30 $extra "${deps[@]}" \

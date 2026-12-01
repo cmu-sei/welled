@@ -3232,6 +3232,7 @@ int main(int argc, char *argv[])
 	if (myservfd < 0) {
 		sock_error("wmasterd: socket");
 		print_debug(LOG_ERR, "error: cannot open SOCK_DGRAM server");
+		close(send_sockfd);
 		return EXIT_FAILURE;
 	}
 
@@ -3260,6 +3261,8 @@ int main(int argc, char *argv[])
 	if (ret < 0) {
 		sock_error("wmasterd: myservaddr");
 		print_debug(LOG_ERR, "error: invalid address");
+		close(send_sockfd);
+		close(myservfd);
 		return EXIT_FAILURE;
 	}
 
@@ -3268,6 +3271,8 @@ int main(int argc, char *argv[])
 		if (listen(myservfd, 64) < 0) {
 			sock_error("wmasterd: listen");
 			print_debug(LOG_ERR, "error: cannot listen");
+			close(send_sockfd);
+			close(myservfd);
 			return EXIT_FAILURE;
 		}
 		print_debug(LOG_NOTICE, "using the %s stream transport", vsock ? "vsock" : "tcp");
