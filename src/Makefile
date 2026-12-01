@@ -227,7 +227,8 @@ gelled-ctrl-x86_64-openwrt-linux-musl:
 	$(CC) -o $(OUTDIR)/gelled-ctrl gelled-ctrl.c framing.c -DVERSION_STR=$(VERSION_STR) `pkg-config --cflags --libs glib-2.0`
 
 gelled-ctrl-x86_64-w64-mingw32:
-	$(CC) -o $(OUTDIR)/$@ gelled-ctrl.c -I/usr/x86_64-w64-mingw32/sys-root/mingw/include/glib-2.0/include -I/usr/x86_64-w64-mingw32/sys-root/mingw/include/glib-2.0 -I/usr/x86_64-w64-mingw32/sys-root/mingw/lib/glib-2.0/include/ -DVERSION_STR=$(VERSION_STR) -L/usr/x86_64-w64-mingw32/sys-root/mingw/lib -g -D_POSIX -static -lglib-2.0 -lole32 -lwinmm -lintl -fstack-protector -lws2_32 -luuid
+	mkdir -p $(OUTDIR)
+	$(CC) -o $(OUTDIR)/$@ gelled-ctrl.c framing.c -I/usr/x86_64-w64-mingw32/sys-root/mingw/include/glib-2.0/include -I/usr/x86_64-w64-mingw32/sys-root/mingw/include/glib-2.0 -I/usr/x86_64-w64-mingw32/sys-root/mingw/lib/glib-2.0/include/ -DVERSION_STR=$(VERSION_STR) -L/usr/x86_64-w64-mingw32/sys-root/mingw/lib -g -D_POSIX -static -lglib-2.0 -lole32 -lwinmm -lintl -fstack-protector -lws2_32 -luuid
 	mkdir -p ../dist/x86_64-w64-mingw32/
 	cp $(OUTDIR)/$@.exe ../dist/x86_64-w64-mingw32/
 
@@ -239,7 +240,8 @@ gelled:
 	cp $(OUTDIR)/gelled ../dist/x86_64-Linux/
 
 gelled-x86_64-w64-mingw32:
-	$(CC) -o $(OUTDIR)/$@ gelled.c -DVERSION_STR=$(VERSION_STR) -g -D_POSIX -DCURL_STATICLIB -static -lm -lpng -lcurl -lz -lssl -lcrypto -lgdi32 -lssh2 -lwldap32 -lidn -liconv -lws2_32 -fstack-protector -lidn2 -lcrypt32 -lbcrypt -lmincore
+	mkdir -p $(OUTDIR)
+	$(CC) -o $(OUTDIR)/$@ gelled.c framing.c wmclient.c -DVERSION_STR=$(VERSION_STR) -g -D_POSIX -DCURL_STATICLIB -static -lm -lpng -lcurl -lz -lssl -lcrypto -lgdi32 -lssh2 -lwldap32 -lidn -liconv -lws2_32 -fstack-protector -lidn2 -lcrypt32 -lbcrypt -lmincore
 	mkdir -p ../dist/x86_64-w64-mingw32/
 	cp $(OUTDIR)/$@.exe ../dist/x86_64-w64-mingw32/
 
@@ -258,6 +260,7 @@ wmasterd-esx:
 	cp $(OUTDIR)/$@ ../dist/esx/wmasterd
 
 wmasterd-x86_64-w64-mingw32:
+	mkdir -p $(OUTDIR)
 	$(CC) -o $(OUTDIR)/$@ wmasterd.c framing.c windows_error.c -DVERSION_STR=$(VERSION_STR) -g -D_POSIX -static -lpthread -lws2_32
 	mkdir -p ../dist/x86_64-w64-mingw32/
 	cp $(OUTDIR)/wmasterd-x86_64-w64-mingw32* ../dist/x86_64-w64-mingw32/
