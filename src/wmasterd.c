@@ -136,6 +136,10 @@ __asm__(".symver pthread_mutex_lock,pthread_mutex_lock@GLIBC_2.2.5");
 int vsock;
 /** broadcast address for main interface */
 char broadcast_addr[16];
+/** interface whose broadcast address is used for the host-to-host relay */
+char *relay_interface;
+/** explicit destination for the host-to-host relay, instead of a broadcast */
+char *relay_address;
 /** Whether to broadcast frames to host subnet */
 int broadcast;
 /** Port used to receive frames from welled or gelled */
@@ -222,13 +226,15 @@ void show_usage(int exval)
 
 	printf("wmasterd - wireless master daemon\n\n");
 
- 	printf("Usage: wmasterd [-hVvbrudiP] [-p <port>] [-t <transport>] [-D <level>] [-c <file>]\n\n");
+ 	printf("Usage: wmasterd [-hVvbrudiP] [-p <port>] [-t <transport>] [-I <interface>]\n       [-R <address>] [-D <level>] [-c <file>]\n\n");
 
 	printf("Options:\n");
 	printf("  -h, --help			print this help and exit\n");
 	printf("  -V, --version			print version and exit\n");
 	printf("  -v, --verbose			verbose output\n");
-	printf("  -b, --broadcast       broadcast frames to other hosts\n");
+	printf("  -b, --broadcast       relay frames to other wmasterd hosts\n");
+	printf("  -I, --interface       interface whose broadcast address -b uses\n");
+	printf("  -R, --relay-address   relay to this address instead of a broadcast (implies -b)\n");
 	printf("  -r, --no-room-check	do not check room id\n");
 	printf("  -u, --update-room     update room on receipt\n");
 	printf("  -d, --distance		prepend distance to frames\n");
@@ -2319,7 +2325,8 @@ void remove_node(unsigned int dsthost, int radio_id)
 #ifndef _WIN32
 void send_to_hosts(char *buf, int bytes, char *room)
 {
-	if (!esx || !broadcast)
+	/* this used to require esx as well, so -b did nothing on Linux */
+	if (!broadcast)
 		return;
 
 	char *buffer;
@@ -2607,6 +2614,11 @@ void *recv_from_hosts(void *arg)
 	// bind
 	if (bind(sockfd, (struct sockaddr *)&bindaddr, sizeof(bindaddr)) < 0) {
 		sock_error("wmasterd: bind");
+		/* carrying on here left the relay silently one-way */
+		print_debug(LOG_ERR,
+			"error: cannot bind the host relay port 2018; frames from other wmasterd hosts will not arrive");
+		close(sockfd);
+		return ((void *)0);
 	}
 
 	while (running) {
@@ -2907,11 +2919,13 @@ int main(int argc, char *argv[])
 		{"ipv4",		no_argument, 0, 'i'},
 		{"port",		required_argument, 0, 'p'},
 		{"transport",		required_argument, 0, 't'},
+		{"interface",		required_argument, 0, 'I'},
+		{"relay-address",	required_argument, 0, 'R'},
 		{"debug",		required_argument, 0, 'D'},
 		{"cache-file",		required_argument, 0, 'c'}
 	};
 
-	while ((opt = getopt_long(argc, argv, "hVvbrundPip:t:D:c:", long_options,
+	while ((opt = getopt_long(argc, argv, "hVvbrundPip:t:I:R:D:c:", long_options,
 			&long_index)) != -1) {
 		switch (opt) {
 		case 'h':
@@ -2924,6 +2938,14 @@ int main(int argc, char *argv[])
 			exit(EXIT_SUCCESS);
 			break;
 		case 'b':
+			broadcast = 1;
+			break;
+		case 'I':
+			relay_interface = optarg;
+			break;
+		case 'R':
+			/* an explicit peer, for networks that do not carry broadcast */
+			relay_address = optarg;
 			broadcast = 1;
 			break;
 		case 'v':
@@ -3057,28 +3079,50 @@ int main(int argc, char *argv[])
 #endif
 
 #ifndef _WIN32
-	char udp_int[8];
-	if (esx)
-		strncpy(udp_int, "vmk0", 8);
-	else
-		strncpy(udp_int, "ens33", 8);
+	/* work out where to relay frames for other wmasterd hosts (-b) */
+	if (broadcast && relay_address) {
+		struct in_addr test;
 
-	/* get ip address */
-	if (broadcast) {
-		int fd;
+		if (inet_pton(AF_INET, relay_address, &test) != 1) {
+			print_debug(LOG_ERR, "error: invalid relay address %s", relay_address);
+			return EXIT_FAILURE;
+		}
+		copy_str(broadcast_addr, relay_address, sizeof(broadcast_addr));
+		print_debug(LOG_NOTICE, "relay to address: %s", broadcast_addr);
+	} else if (broadcast) {
+		const char *udp_int = relay_interface;
 		struct ifreq ifr;
+		int fd;
+
+		if (!udp_int)
+			udp_int = esx ? "vmk0" : "ens33";
+
 		fd = socket(AF_INET, SOCK_DGRAM, 0);
+		if (fd < 0) {
+			sock_error("wmasterd: socket");
+			return EXIT_FAILURE;
+		}
+		memset(&ifr, 0, sizeof(ifr));
 		/* I want to get an IPv4 IP address */
 		ifr.ifr_addr.sa_family = AF_INET;
+		copy_str(ifr.ifr_name, udp_int, IFNAMSIZ);
 
-		strncpy(ifr.ifr_name, udp_int, IFNAMSIZ - 1);
-
-		ioctl(fd, SIOCGIFBRDADDR, &ifr);
+		/* without this check the address below is uninitialized memory */
+		if (ioctl(fd, SIOCGIFBRDADDR, &ifr) < 0) {
+			sock_error("wmasterd: SIOCGIFBRDADDR");
+			print_debug(LOG_ERR,
+				"error: no broadcast address for interface %s; use -I <interface> or -R <address>",
+				udp_int);
+			close(fd);
+			return EXIT_FAILURE;
+		}
 		close(fd);
 
-		/* display result */
-		strncpy(broadcast_addr, inet_ntoa(((struct sockaddr_in *)&ifr.ifr_addr)->sin_addr), 15);
-		print_debug(LOG_NOTICE, "relay to broadcast address: %s", broadcast_addr);
+		copy_str(broadcast_addr,
+			inet_ntoa(((struct sockaddr_in *)&ifr.ifr_addr)->sin_addr),
+			sizeof(broadcast_addr));
+		print_debug(LOG_NOTICE, "relay to broadcast address: %s on %s",
+				broadcast_addr, udp_int);
 	}
 #endif
 
@@ -3170,8 +3214,10 @@ int main(int argc, char *argv[])
 
 
 #ifndef _WIN32
-	/* start thread to receive from other hosts */
-	if (esx && broadcast) {
+	/* start thread to receive from other hosts.
+	 * This used to be "esx && broadcast", so on Linux -b sent frames to the
+	 * other hosts but never received any: the relay only worked one way. */
+	if (broadcast) {
 		ret = pthread_create(&hosts_tid, NULL, recv_from_hosts, NULL);
 		if (ret < 0) {
 			perror("wmasterd: pthread_create recv_from_hosts");

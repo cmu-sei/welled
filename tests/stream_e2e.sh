@@ -9,7 +9,7 @@ PORT=$((20000 + RANDOM % 20000))
 LOG=$(mktemp)
 trap 'kill "${PID:-}" 2>/dev/null || true; rm -f "$LOG"' EXIT
 # -r: no room check. stdin must stay open or the console thread exits
-"$WM" -i -r -t stream -p "$PORT" < <(exec sleep 30) >"$LOG" 2>&1 &
+"$WM" -i -r -t stream -b -R 127.0.0.1 -p "$PORT" < <(exec sleep 30) >"$LOG" 2>&1 &
 PID=$!
 for _ in $(seq 50); do
 	(exec 3<>"/dev/tcp/127.0.0.1/$PORT") 2>/dev/null && break
