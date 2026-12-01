@@ -746,7 +746,7 @@ static int send_to_wmasterd(const void *msg, int len)
 void send_notification(int radio_id, int netnsid, int cmd)
 {
 	if (!sockfd) {
-		print_debug(LOG_INFO, "socket %d not yet configured %d", sockfd);
+		print_debug(LOG_INFO, "socket %d not yet configured", sockfd);
 		return;
 	}
 
